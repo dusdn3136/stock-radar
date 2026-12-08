@@ -179,30 +179,126 @@ def company_summary(code: str) -> str:
     return txt[:220] + ("…" if len(txt) > 220 else "")
 
 
-def news(name: str, n: int = 3, days: int = 2) -> list[dict]:
-    """구글 뉴스 RSS에서 최근 기사 제목. [{title, link, source, when}]"""
+# 주가만 읊는 자동 시황 기사는 '이유'가 없으니 제외
+NOISE = ("마감분석", "장마감", "마감 시황", "마감시황", "시황", "주가 동향", "주가동향", "오늘의 주가", "등락률",
+         "상승 마감", "하락 마감", "상승마감", "하락마감", "급등하며", "급락하며", "거래량 상위", "상한가 종목",
+         "[AI", "AI 리포트", "로봇기자", "주가는", "52주 신고가 종목", "종목 정리", "주요 종목", "증시 요약",
+         "ETF", "오전 시황", "오후 시황", "장중시황", "개장시황", "투자자별")
+WHY_WORDS = ("수주", "계약", "공급", "실적", "흑자", "영업이익", "매출", "기대", "수혜", "승인", "허가", "인수", "합병",
+             "MOU", "협약", "목표가", "목표주가", "상향", "증설", "출시", "정책", "자사주", "배당", "밸류업", "턴어라운드",
+             "때문", "덕분", "힘입어", "소식", "발표", "전망", "급증", "독점", "특허", "임상", "협력", "선정")
+
+
+def _rss(q: str) -> list:
     import xml.etree.ElementTree as ET
-    from email.utils import parsedate_to_datetime
     from urllib.parse import quote
-    url = f"https://news.google.com/rss/search?q={quote(chr(34) + name + chr(34) + ' 주가')}&hl=ko&gl=KR&ceid=KR:ko"
-    r = requests.get(url, headers=UA, timeout=8)
-    root = ET.fromstring(r.content)
-    out, now = [], datetime.now().astimezone()
-    for it in root.iter("item"):
+    r = requests.get(f"https://news.google.com/rss/search?q={quote(q)}&hl=ko&gl=KR&ceid=KR:ko", headers=UA, timeout=8)
+    return list(ET.fromstring(r.content).iter("item"))
+
+
+def news(name: str, n: int = 3, days: int = 3) -> list[dict]:
+    """'왜 오르는지'가 담긴 최근 기사 위주로. [{title, link, source, when}]
+    - 주가만 나열하는 마감분석·시황 기사는 빼고
+    - 수주·실적·기대·수혜 같은 '이유' 단어가 있는 제목을 앞으로"""
+    from email.utils import parsedate_to_datetime
+    items = []
+    for q in (f'"{name}" (수주 OR 실적 OR 계약 OR 기대 OR 수혜 OR 승인 OR 목표가 OR 호재)', f'"{name}" 특징주', f'"{name}"'):
+        try:
+            items += _rss(q)
+        except Exception:
+            continue
+    out, seen, now = [], set(), datetime.now().astimezone()
+    for it in items:
         try:
             when = parsedate_to_datetime(it.findtext("pubDate"))
         except Exception:
             continue
         if (now - when).days > days:
             continue
-        title = it.findtext("title") or ""
-        src = it.findtext("source") or ""
+        title, src = it.findtext("title") or "", it.findtext("source") or ""
         if src and title.endswith(" - " + src):
             title = title[: -len(src) - 3]
+        key = title.replace(" ", "")[:30]
+        if key in seen or name.replace(" ", "") not in title.replace(" ", ""):
+            continue
+        seen.add(key)
+        if any(w in title for w in NOISE):
+            continue
+        score = sum(w in title for w in WHY_WORDS) * 2 + (1 if "특징주" in title else 0)
+        if score == 0:
+            continue
         out.append({"title": title, "link": it.findtext("link") or "", "source": src,
-                    "when": when.astimezone().strftime("%m/%d %H:%M")})
-    out.sort(key=lambda x: x["when"], reverse=True)
-    return out[:n]
+                    "when": when.astimezone().strftime("%m/%d %H:%M"), "_s": score, "_t": when})
+    out.sort(key=lambda x: (-x["_s"], -x["_t"].timestamp()))
+    return [{k: v for k, v in x.items() if not k.startswith("_")} for x in out[:n]]
+
+
+def research(code: str, n: int = 3, days: int = 45) -> list[dict]:
+    """네이버 증권 '종목분석 리포트' 최근 제목 (증권사가 보는 기대감). [{title, broker, date, link}]"""
+    import re
+    from html import unescape
+    url = f"https://finance.naver.com/research/company_list.naver?searchType=itemCode&itemCode={code}"
+    r = requests.get(url, headers=UA, timeout=8)
+    r.encoding = r.apparent_encoding or "euc-kr"
+    out = []
+    for tr in re.findall(r"<tr>(.*?)</tr>", r.text, re.S):
+        a = re.search(r'href="(company_read\.naver\?[^"]+)"[^>]*>(.*?)</a>', tr, re.S)
+        if not a:
+            continue
+        tds = [unescape(re.sub(r"<[^>]+>", "", x)).strip() for x in re.findall(r"<td[^>]*>(.*?)</td>", tr, re.S)]
+        date_s = next((t for t in tds if re.fullmatch(r"\d{2}\.\d{2}\.\d{2}", t)), "")
+        try:
+            d = datetime.strptime(date_s, "%y.%m.%d")
+            if (datetime.now() - d).days > days:
+                continue
+        except ValueError:
+            continue
+        broker = tds[2] if len(tds) > 2 else ""
+        out.append({"title": unescape(re.sub(r"<[^>]+>", "", a.group(2))).strip(), "broker": broker,
+                    "date": d.strftime("%m/%d"), "link": "https://finance.naver.com/research/" + unescape(a.group(1))})
+        if len(out) >= n:
+            break
+    return out
+
+
+# 기사·리포트 제목에서 호재/악재 키워드 찾기
+GOOD = {"수주": "수주", "계약": "계약", "공급": "공급 계약", "흑자": "흑자 전환", "최대 실적": "최대 실적", "실적 개선": "실적 개선",
+        "어닝 서프라이즈": "어닝 서프라이즈", "호실적": "호실적", "목표가 상향": "목표가 상향", "목표주가 상향": "목표가 상향",
+        "상향": "전망 상향", "승인": "승인", "허가": "허가", "인수": "인수·합병", "합병": "인수·합병", "MOU": "MOU",
+        "협약": "협약", "수혜": "수혜 기대", "기대": "기대감", "정책": "정책 수혜", "자사주": "자사주", "배당": "배당",
+        "신고가": "신고가", "외국인 순매수": "외국인 매수", "기관 순매수": "기관 매수", "증설": "증설", "출시": "신제품 출시",
+        "턴어라운드": "턴어라운드", "반등": "반등 기대", "밸류업": "밸류업"}
+BAD = {"하향": "전망 하향", "적자": "적자", "부진": "실적 부진", "소송": "소송", "유상증자": "유상증자", "리콜": "리콜",
+       "매도": "매도세", "급락": "급락", "우려": "우려", "철회": "철회", "제재": "제재", "감익": "감익"}
+
+
+def catalyst_tags(titles: list[str]) -> tuple[list[str], list[str]]:
+    text = " ".join(titles)
+    good = list(dict.fromkeys(v for k, v in GOOD.items() if k in text))
+    if "목표가 상향" in good and "전망 상향" in good:
+        good.remove("전망 상향")
+    if len(good) > 1 and "기대감" in good:
+        good.remove("기대감")
+    bad = list(dict.fromkeys(v for k, v in BAD.items() if k in text))
+    return good[:5], bad[:3]
+
+
+def ai_catalyst(name: str, news_titles: list[str], report_titles: list[str]) -> str:
+    """Secrets에 ANTHROPIC_API_KEY가 있으면 Claude가 '왜 오르나/기대감'을 두 문장으로 요약. 없으면 빈 문자열."""
+    key = _env("ANTHROPIC_API_KEY")
+    if not key or not (news_titles or report_titles):
+        return ""
+    prompt = (f"한국 주식 '{name}'의 최근 기사 제목과 증권사 리포트 제목이야.\n"
+              f"[기사]\n" + "\n".join(f"- {t}" for t in news_titles) +
+              f"\n[리포트]\n" + "\n".join(f"- {t}" for t in report_titles) +
+              "\n\n이 제목들에 근거해서만, 이 종목이 지금 어떤 호재·기대감 때문에 주목받는지 한국어 두 문장으로 요약해줘. "
+              "제목에 없는 내용은 지어내지 말고, 악재가 보이면 한 구절로 같이 적어. 투자 권유 문구는 쓰지 마.")
+    r = requests.post("https://api.anthropic.com/v1/messages", timeout=20, headers={
+        "x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json"},
+        json={"model": _env("ANTHROPIC_MODEL", "claude-haiku-5-5"), "max_tokens": 300,
+              "messages": [{"role": "user", "content": prompt}]})
+    r.raise_for_status()
+    return "".join(b.get("text", "") for b in r.json().get("content", []) if b.get("type") == "text").strip()
 
 
 # ---------------- 야후 (무료) ----------------

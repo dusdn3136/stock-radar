@@ -156,6 +156,22 @@ def get_about(code: str) -> str:
         return ""
 
 
+@st.cache_data(ttl=21600, show_spinner=False)
+def get_research(code: str) -> list:
+    try:
+        return ds.research(code)
+    except Exception:
+        return []
+
+
+@st.cache_data(ttl=21600, show_spinner=False)
+def get_ai(name: str, news_t: tuple, rep_t: tuple) -> str:
+    try:
+        return ds.ai_catalyst(name, list(news_t), list(rep_t))
+    except Exception:
+        return ""
+
+
 @st.cache_data(ttl=1800, show_spinner=False)
 def get_news(name: str) -> list:
     try:
@@ -235,6 +251,7 @@ with tab_scan:
     with st.expander("관심 종목 편집 · 필터", expanded=False):
         codes_txt = st.text_area("종목명 또는 6자리 코드 (한 줄에 하나)", default, height=110)
         only_high = st.toggle(f"신고가 {sg.NEAR_HIGH_PCT:.0f}% 안쪽만", value=False)
+        show_watch = st.toggle("'관찰'(조건 2개) 종목도 같이 보기", value=False)
     if scope == "전체 종목":
         st.caption(f"상장 개별 종목 {len(UNI):,}개를 다 봐요. 처음엔 2~4분 걸리고, 1시간 동안은 결과를 재사용해요.")
     if st.button("스캔 시작", type="primary"):
@@ -292,7 +309,8 @@ with tab_scan:
         if failed:
             st.caption(f"{failed:,}종목은 데이터가 부족해서 뺐어요 (신규 상장·거래정지 등).")
         # 전체 스캔은 신호 뜬 종목만 카드로, 관심종목은 전부
-        show = res if scope == "관심 종목" else [r for r in res if r[1]["verdict"] in ("바닥 매수 신호", "매도 신호")]
+        want = ("바닥 매수 신호", "매도 신호") + (("관찰",) if show_watch else ())
+        show = res if scope == "관심 종목" else [r for r in res if r[1]["verdict"] in want]
         show = show[:40]
         cards = []
         for i, (c, a) in enumerate(show):
@@ -307,8 +325,17 @@ with tab_scan:
             sec = get_sector(c) if ds.kis_ready() else ""
             th = theme_of(c)
             label = " · ".join(x for x in (sec, th) if x)   # 예: 건설업 · 플랜트·건설
-            cards.append(ui.signal_card(c, names.get(c, ""), label, a, about, nw, sg.reason(a, MODEL), cap))
-        html("".join(cards) or ui.empty("오늘은 신호가 뜬 종목이 없어요."))
+            rp = get_research(c) if i < 15 else []
+            good, bad = ds.catalyst_tags([x["title"] for x in nw] + [x["title"] for x in rp])
+            ai = get_ai(names.get(c, c), tuple(x["title"] for x in nw), tuple(x["title"] for x in rp)) if i < 10 else ""
+            cards.append(ui.signal_card(c, names.get(c, ""), label, a, about, nw, sg.reason(a, MODEL), cap,
+                                        rp, good, bad, ai))
+        if not cards:
+            html(ui.empty("오늘은 신호가 뜬 종목이 없어요."))
+        for card in cards:          # 카드마다 따로 그려서 하나가 깨져도 나머지는 보이게
+            html(card)
+        if len(show) < len([r for r in res if r[1]["verdict"] in ("바닥 매수 신호", "매도 신호")]):
+            st.caption("신호 종목이 많아서 상위 40개만 보여줘요.")
         st.caption("신호는 참고용이에요. 매수하면 손절 기준을 꼭 같이 지켜주세요.")
 
     html("<div class='r-h'>신호 학습</div>")
@@ -413,18 +440,20 @@ with tab_cal:
     months = sorted({e[0][:7] for e in mc.EVENTS if e[0][:7] >= date.today().isoformat()[:7]})
     ym = st.segmented_control("월", months, default=months[0] if months else None,
                               format_func=lambda m: f"{int(m[:4]) % 100}년 {int(m[5:])}월", label_visibility="collapsed")
-    flt = st.segmented_control("보기", ["전체", "미국", "한국", "중요만"], default="전체", label_visibility="collapsed")
+    flt = st.segmented_control("보기", ["전체", "미국·해외", "한국", "실적", "중요만"], default="전체", label_visibility="collapsed")
     evs = list(mc.EVENTS)
-    if flt == "미국":
-        evs = [e for e in evs if e[2] == "US"]
+    if flt == "미국·해외":
+        evs = [e for e in evs if e[2] != "KR"]
     elif flt == "한국":
         evs = [e for e in evs if e[2] == "KR"]
+    elif flt == "실적":
+        evs = [e for e in evs if e[4] == "earnings"]
     elif flt == "중요만":
         evs = [e for e in evs if e[5] >= 3]
     if ym:
         y, m = int(ym[:4]), int(ym[5:])
         html(ui.month_grid(y, m, evs))
-        st.caption("노란색 = 중요 일정 · 파랑 = 미국 · 분홍 = 한국")
+        st.caption("노란색 = 중요 일정 · 초록 = 실적 발표 · 파랑 = 미국·해외 · 분홍 = 한국")
         month_evs = [e for e in evs if e[0].startswith(ym) and e[0] >= date.today().isoformat()]
         html("".join(ui.event(d, t, c, title, imp, note) for d, t, c, title, kind, imp, note in month_evs)
              or ui.empty("이번 달 남은 일정이 없어요."))

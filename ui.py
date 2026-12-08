@@ -13,6 +13,8 @@ CSS = """
 html,body,.stApp,.stApp p,.stApp label,.stApp input,.stApp textarea,.stApp button,.stApp summary,.stApp h1,.stApp h2,.stApp h3{font-family:Pretendard,-apple-system,'Apple SD Gothic Neo',sans-serif!important}
 [data-testid=stIconMaterial],.material-symbols-rounded,[data-testid=stExpanderIcon]{font-family:'Material Symbols Rounded'!important}
 .stApp{background:var(--bg)}
+[data-testid=stMain],section.main{overflow-y:auto!important;-webkit-overflow-scrolling:touch}
+.sec,.r-card{overflow:visible}
 header[data-testid=stHeader]{background:transparent}
 .block-container{padding:0.6rem 0.9rem 4rem;max-width:860px}
 .stTabs [data-baseweb=tab-list]{gap:4px;overflow-x:auto;flex-wrap:nowrap;scrollbar-width:none;border-bottom:1px solid var(--line)}
@@ -44,6 +46,7 @@ textarea,input{border-radius:10px!important}
 .p-us{background:#22305a;color:#9db8ff}.p-kr{background:#3a2230;color:#ff9aa6}
 .p-dd{background:var(--gold);color:#1b1300}
 .p-imp{background:#3b2d12;color:var(--gold)}
+.p-er{background:#123b2d;color:#7be3b5}
 .r-card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:14px 16px;margin-bottom:10px}
 .r-card .hd{display:flex;justify-content:space-between;align-items:center;gap:8px}
 .r-card .nm{font-size:17px;font-weight:800;color:var(--ink)}
@@ -52,10 +55,11 @@ textarea,input{border-radius:10px!important}
 .v{font-size:13px;font-weight:800;padding:4px 10px;border-radius:999px;white-space:nowrap}
 .v-buy{background:var(--up);color:#fff}.v-sell{background:var(--down);color:#fff}
 .v-watch{background:#3a2a2c;color:#ffb3b6}.v-warn{background:#1f2c4a;color:#a9c4ff}.v-none{background:var(--card2);color:var(--sub)}
-.chips{margin-top:10px;display:flex;flex-wrap:wrap;gap:6px}
+.chips{margin-top:10px;display:flex;flex-wrap:wrap;gap:6px;align-items:flex-start}
+.chips p{display:contents}
 details.solo summary{cursor:pointer;color:var(--sub);font-size:14px;font-weight:700;margin:14px 0 6px}
-.chip{font-size:12.5px;font-weight:600;padding:4px 9px;border-radius:8px;background:var(--card2);color:var(--ink)}
-.chip.sec{background:#2b2550;color:#cfc4ff}
+.chip{display:inline-block;font-size:12.5px;font-weight:600;line-height:1.35;padding:4px 9px;border-radius:8px;background:var(--card2);color:var(--ink);white-space:nowrap;height:auto}
+.chip.sc{background:#2b2550;color:#cfc4ff}
 .chip.b{background:rgba(255,90,95,.14);color:#ffb0b3}.chip.s{background:rgba(79,140,255,.15);color:#b4ccff}
 .hi{margin-top:12px}
 .hi .lb{display:flex;justify-content:space-between;font-size:12.5px;color:var(--sub);font-weight:600}
@@ -82,6 +86,7 @@ details.solo summary{cursor:pointer;color:var(--sub);font-size:14px;font-weight:
 .row.lr{grid-template-columns:minmax(0,8.5em) minmax(0,1fr) auto}
 .row .a small{display:block;font-size:12.5px;color:var(--sub);font-weight:600;font-variant-numeric:tabular-nums}
 .why2{margin-top:10px;font-size:14.5px;line-height:1.55;color:var(--ink);background:var(--card2);border-radius:10px;padding:10px 12px}
+.aitxt{font-size:14.5px;line-height:1.6;color:var(--ink);margin:2px 0 6px}
 .info{margin-top:12px;border-top:1px solid var(--line);padding-top:10px}
 .ab{font-size:13.5px;color:#c9d1de;line-height:1.55;margin-bottom:8px}
 .ab em{display:block;font-style:normal;font-size:12px;font-weight:800;color:var(--sub);margin-bottom:3px}
@@ -99,8 +104,9 @@ a.nw span{font-size:11.5px;color:var(--sub)}
 .cal .dy.hol{background:#1a1420}
 .cal .n{font-size:12.5px;font-weight:800;color:var(--ink)}
 .cal .n.sun{color:#ff8a8e}.cal .n.sat{color:#86a9ff}
-.cal .e{display:block;font-size:10.5px;font-weight:700;line-height:1.25;border-radius:5px;padding:2px 3px;margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.cal .e{display:block;font-size:10px;letter-spacing:-.03em;font-weight:700;line-height:1.25;border-radius:5px;padding:2px 3px;margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .cal .e.us{background:#22305a;color:#b9ccff}.cal .e.kr{background:#3a2230;color:#ffb3bb}.cal .e.hot{background:var(--gold);color:#1b1300}
+.cal .e.er{background:#123b2d;color:#7be3b5}
 .cal .e.h{background:transparent;color:var(--sub);font-weight:600;padding:0 2px}
 </style>
 """
@@ -167,10 +173,13 @@ def dday(d: str) -> str:
 
 def event(d: str, t: str, c: str, title: str, imp: int, note: str) -> str:
     dt = date.fromisoformat(d)
-    flag = "<span class='pill p-us'>미국</span>" if c == "US" else "<span class='pill p-kr'>한국</span>"
+    flag = {"US": "<span class='pill p-us'>미국</span>", "KR": "<span class='pill p-kr'>한국</span>",
+            "JP": "<span class='pill p-us'>일본</span>", "TW": "<span class='pill p-us'>대만</span>"}.get(c, "")
     dd = dday(d)
     ddp = f"<span class='pill p-dd'>{dd}</span>" if dd in ("오늘", "내일") else ""
     star = "<span class='pill p-imp'>중요</span>" if imp >= 3 else ""
+    if "실적" in title:
+        star += "<span class='pill p-er'>실적</span>"
     return (f"<div class='r-ev'><div class='d'>{dt.month}/{dt.day}<span>{WEEK[dt.weekday()]} {esc(t)}</span></div>"
             f"<div><div class='t'>{ddp}{flag}{star}{esc(title)}</div>"
             f"{f'<div class=m>{esc(note)}</div>' if note else ''}</div></div>")
@@ -180,14 +189,15 @@ VCLS = {"바닥 매수 신호": "v-buy", "매도 신호": "v-sell", "관찰": "v
 
 
 def signal_card(code: str, name: str, theme: str, a: dict, about: str = "", news: list | None = None,
-                why: str = "", cap: str = "") -> str:
+                why: str = "", cap: str = "", reports: list | None = None, good: list | None = None,
+                bad: list | None = None, ai: str = "") -> str:
     v = a["verdict"] if a["verdict"] != "-" else "신호 없음"
     gap = max(0.0, a["gap_to_high_pct"])
     fill = max(4.0, 100 - gap * 2)            # 신고가 50% 아래면 0, 신고가면 100
     hc = "#ffc24b" if a["near_high"] else "#5b6b8c"
     chips = "".join(f"<span class='chip b'>{esc(x)}</span>" for x in a["buy"]) + \
             "".join(f"<span class='chip s'>{esc(x)}</span>" for x in a["sell"])
-    th = (f"<span class='chip'>{esc(cap)}</span>" if cap else "") + (f"<span class='chip sec'>섹터 {esc(theme)}</span>" if theme else "")
+    th = (f"<span class='chip'>{esc(cap)}</span>" if cap else "") + (f"<span class='chip sc'>섹터 {esc(theme)}</span>" if theme else "")
     return (f"<div class='r-card'><div class='hd'><div><span class='nm'>{esc(name or code)}</span>"
             f"<span class='cd'>{esc(code)}</span></div><span class='v {VCLS.get(v, 'v-none')}'>{esc(v)}</span></div>"
             f"<div class='chips'>{th}{chips or '<span class=chip>조건 충족 없음</span>'}</div>"
@@ -195,7 +205,7 @@ def signal_card(code: str, name: str, theme: str, a: dict, about: str = "", news
             f"<div class='hi'><div class='lb'><span>52주 신고가까지 {gap:.1f}%</span>"
             f"<span>{a['close']:,.0f}원 / RSI {a['rsi']:.0f}</span></div>"
             f"<div class='bar'><i style='width:{fill:.0f}%;background:{hc}'></i></div></div>"
-            f"<div class='foot'>손절 기준 {a['stop']:,.0f}원 (최근 10일 저점)</div>{info(about, news)}</div>")
+            f"<div class='foot'>손절 기준 {a['stop']:,.0f}원 (최근 10일 저점)</div>{info(about, news, reports, good, bad, ai)}</div>")
 
 
 def news_html(news: list | None) -> str:
@@ -207,12 +217,28 @@ def news_html(news: list | None) -> str:
         for x in news if str(x.get("link", "")).startswith("https://"))
 
 
-def info(about: str, news: list | None) -> str:
-    if not about and not news:
+def info(about: str, news: list | None, reports: list | None = None,
+         good: list | None = None, bad: list | None = None, ai: str = "") -> str:
+    if not (about or news or reports or ai):
         return ""
+    why = ""
+    if ai or good or bad:
+        tags = "".join(f"<span class='chip b'>{esc(g)}</span>" for g in (good or [])) + \
+               "".join(f"<span class='chip s'>{esc(b)}</span>" for b in (bad or []))
+        why = (f"<div class='ab'><em>왜 주목받나 (호재·기대감)</em>"
+               f"{f'<div class=aitxt>{esc(ai)}</div>' if ai else ''}"
+               f"{f'<div class=chips>{tags}</div>' if tags else ''}</div>")
+    rp = ""
+    if reports:
+        rp = "<div class='ab'><em>증권사 리포트</em>" + "".join(
+            f"<a class='nw' href='{esc(x['link'])}' target='_blank'><b>{esc(x['title'])}</b>"
+            f"<span>{esc(x['broker'])} · {esc(x['date'])}</span></a>"
+            for x in reports if str(x.get("link", "")).startswith("https://")) + "</div>"
     a = f"<div class='ab'><em>어떤 회사?</em>{esc(about)}</div>" if about else ""
-    n = f"<div class='ab'><em>오늘 관련 뉴스</em>{news_html(news)}</div>" if news else ""
-    return f"<div class='info'>{a}{n}</div>"
+    n = f"<div class='ab'><em>오르는(내리는) 이유가 담긴 뉴스</em>{news_html(news)}</div>" if news else ""
+    if not (why or rp or n):
+        n = "<div class='ab'><em>왜 주목받나</em>최근 2일 안에 관련 뉴스·리포트가 없어요. 재료 없이 차트만 움직인 경우일 수 있어요.</div>"
+    return f"<div class='info'>{why}{rp}{a}{n}</div>"
 
 
 def sector_block(name: str, rows: list[dict], total: int | None = None) -> str:
@@ -261,7 +287,8 @@ def edge_bars(title: str, rows: list[tuple[str, float, float, int]]) -> str:
     return f"<div class='sec'><div class='tn' style='font-size:16px;font-weight:800;color:var(--ink)'>{esc(title)}</div>{body}</div>"
 
 
-SHORT = {"fomc": "FOMC", "inflation": None, "jobs": "고용", "bok": "금통위", "expiry": "만기", "holiday": "휴장", "other": None}
+SHORT = {"fomc": "FOMC", "inflation": None, "jobs": "고용", "bok": "금통위", "boj": "BOJ", "expiry": "만기",
+         "holiday": "휴장", "other": None, "politics": "청문회", "event": None, "earnings": None}
 
 
 def short_label(title: str, kind: str) -> str:
@@ -275,6 +302,11 @@ def short_label(title: str, kind: str) -> str:
     lab = SHORT.get(kind)
     if lab:
         return lab
+    if kind == "earnings":
+        nm = title.split()[0].split("·")[0]
+        return {"삼성전자": "삼전", "SK하이닉스": "하닉"}.get(nm, nm[:4])
+    if kind == "event":
+        return title.split()[0][:6]
     return title.split()[-1][:5]
 
 
@@ -296,12 +328,11 @@ def month_grid(year: int, month: int, events: list) -> str:
         cls = "dy" + (" today" if d == today else "") + (" hol" if any(e[4] == "holiday" for e in evs) else "")
         tags = ""
         for e in sorted([e for e in evs if e[4] != "holiday"], key=lambda e: -e[5]):
-            c = "hot" if e[5] >= 3 else "us" if e[2] == "US" else "kr"
+            c = "er" if e[4] == "earnings" else "hot" if e[5] >= 3 else "kr" if e[2] == "KR" else "us"
             tags += f"<span class='e {c}'>{esc(short_label(e[3], e[4]))}</span>"
         hol = sorted({e[2] for e in evs if e[4] == "holiday"})
         if hol:
-            who = "한·미" if len(hol) == 2 else ("미국" if hol[0] == "US" else "한국")
-            tags += f"<span class='e h'>{who} 휴장</span>"
+            tags += "<span class='e h'>휴장</span>"
         cells += (f"<div class='{cls}'><div class='n{' sun' if wd == 0 else ' sat' if wd == 6 else ''}'>{d.day}</div>"
                   f"{tags}</div>")
     return f"<div class='cal'>{head}{cells}</div>"
