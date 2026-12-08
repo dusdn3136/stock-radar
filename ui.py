@@ -95,6 +95,9 @@ a.nw:last-child{border-bottom:0}
 a.nw b{display:block;font-size:13.5px;font-weight:600;color:var(--ink);line-height:1.45}
 a.nw span{font-size:11.5px;color:var(--sub)}
 .why{margin:2px 0 6px}.why a.nw{padding:2px 0 4px;border:0}.why a.nw b{font-size:12.5px;color:#c9d1de;font-weight:500}
+.cal-title{text-align:center;font-size:20px;font-weight:800;color:var(--ink)}
+[data-testid=stHorizontalBlock]{flex-wrap:nowrap!important;gap:8px!important}
+[data-testid=stHorizontalBlock]>[data-testid=stColumn]{min-width:0!important;width:auto!important}
 .cal{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:4px;margin:6px 0 14px}
 .cal .wd{font-size:12px;font-weight:700;color:var(--sub);text-align:center;padding:4px 0}
 .cal .wd.sun{color:#ff8a8e}.cal .wd.sat{color:#86a9ff}

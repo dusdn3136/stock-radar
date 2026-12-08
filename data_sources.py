@@ -179,6 +179,31 @@ def company_summary(code: str) -> str:
     return txt[:220] + ("…" if len(txt) > 220 else "")
 
 
+def naver_search(q: str) -> tuple[str, str] | None:
+    """네이버 증권 종목 검색(자동완성)으로 이름 → (코드, 정식 종목명). 국내 주식만."""
+    from urllib.parse import quote
+    try:
+        r = requests.get(f"https://ac.stock.naver.com/ac?q={quote(q)}&target=stock", headers=UA, timeout=6)
+        for it in r.json().get("items", []):
+            code, name = str(it.get("code", "")), it.get("name", "")
+            nat = str(it.get("nationCode", "KOR") or "KOR")
+            if len(code) == 6 and code.isdigit() and nat in ("KOR", "KR"):
+                return code, name
+    except Exception:
+        pass
+    try:  # 예전 자동완성 주소 (형식: items[0] = [[이름],[코드],...])
+        r = requests.get("https://ac.finance.naver.com/ac", headers=UA, timeout=6, params={
+            "q": q, "q_enc": "utf-8", "st": "111", "frm": "stock", "r_format": "json", "r_enc": "utf-8",
+            "r_unicode": "0", "t_koreng": "1", "r_lt": "111"})
+        for it in (r.json().get("items") or [[]])[0]:
+            name, code = it[0][0], it[1][0]
+            if len(code) == 6 and code.isdigit():
+                return code, name
+    except Exception:
+        pass
+    return None
+
+
 # 주가만 읊는 자동 시황 기사는 '이유'가 없으니 제외
 NOISE = ("마감분석", "장마감", "마감 시황", "마감시황", "시황", "주가 동향", "주가동향", "오늘의 주가", "등락률",
          "상승 마감", "하락 마감", "상승마감", "하락마감", "급등하며", "급락하며", "거래량 상위", "상한가 종목",

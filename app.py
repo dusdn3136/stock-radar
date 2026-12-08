@@ -61,12 +61,25 @@ SIZE = {c: z for c, z in zip(UNI.code, UNI["size"]) if z} if len(UNI) else {}
 BY_NAME = {v.replace(" ", "").upper(): k for k, v in NAMES.items()}
 
 
+@st.cache_data(ttl=86400, show_spinner=False)
+def naver_lookup(q: str):
+    return ds.naver_search(q)
+
+
 def to_code(x: str) -> str | None:
-    """'삼성E&A' 같은 종목명이나 '028050' 같은 코드 → 코드."""
-    x = x.strip().replace(" ", "").upper()
+    """'삼성E&A' 같은 종목명이나 '028050' 같은 코드 → 코드. 목록에 없으면 네이버 증권 검색으로 찾음."""
+    raw = x.strip()
+    x = raw.replace(" ", "").upper()
     if x.isdigit() and len(x) == 6:
         return x
-    return BY_NAME.get(x) or next((c for n, c in BY_NAME.items() if x and x in n), None)
+    hit = BY_NAME.get(x)
+    if hit:
+        return hit
+    found = naver_lookup(raw)
+    if found:
+        NAMES[found[0]] = found[1]
+        return found[0]
+    return next((c for n, c in BY_NAME.items() if x and x in n), None)
 
 
 @st.cache_resource
@@ -438,9 +451,20 @@ with tab_cal:
     html("<div class='r-h'>증시 달력</div>")
     st.caption("한국시간 기준 · 미국 지표는 보통 밤 22:30, FOMC는 새벽 04:00")
     months = sorted({e[0][:7] for e in mc.EVENTS if e[0][:7] >= date.today().isoformat()[:7]})
-    ym = st.segmented_control("월", months, default=months[0] if months else None,
-                              format_func=lambda m: f"{int(m[:4]) % 100}년 {int(m[5:])}월", label_visibility="collapsed")
-    flt = st.segmented_control("보기", ["전체", "미국·해외", "한국", "실적", "중요만"], default="전체", label_visibility="collapsed")
+    if "cal_i" not in st.session_state:
+        st.session_state.cal_i = 0
+    st.session_state.cal_i = max(0, min(st.session_state.cal_i, len(months) - 1))
+    c1, c2, c3 = st.columns([1, 3, 1], vertical_alignment="center")
+    if c1.button("◀", key="cal_prev", disabled=st.session_state.cal_i == 0):
+        st.session_state.cal_i -= 1
+        st.rerun()
+    if c3.button("▶", key="cal_next", disabled=st.session_state.cal_i >= len(months) - 1):
+        st.session_state.cal_i += 1
+        st.rerun()
+    ym = months[st.session_state.cal_i] if months else None
+    if ym:
+        c2.markdown(f"<div class='cal-title'>{int(ym[:4])}년 {int(ym[5:])}월</div>", unsafe_allow_html=True)
+    flt = st.segmented_control("보기", ["전체", "미국·해외", "한국", "실적", "중요"], default="전체", label_visibility="collapsed")
     evs = list(mc.EVENTS)
     if flt == "미국·해외":
         evs = [e for e in evs if e[2] != "KR"]
@@ -448,7 +472,7 @@ with tab_cal:
         evs = [e for e in evs if e[2] == "KR"]
     elif flt == "실적":
         evs = [e for e in evs if e[4] == "earnings"]
-    elif flt == "중요만":
+    elif flt == "중요":
         evs = [e for e in evs if e[5] >= 3]
     if ym:
         y, m = int(ym[:4]), int(ym[5:])
