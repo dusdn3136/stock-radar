@@ -135,7 +135,10 @@ def scan_data(codes: tuple, progress=None) -> dict:
     key = hash(codes)
     box = scan_cache()
     hit = box.get(key)
-    if hit and (datetime.now() - hit[0]).seconds < 3600:
+    now_k = datetime.now(KST)
+    in_session = now_k.weekday() < 5 and 900 <= now_k.hour * 100 + now_k.minute < 1530
+    ttl = 600 if in_session else 3600          # 장중엔 10분, 장 마감 후엔 1시간 재사용
+    if hit and (datetime.now() - hit[0]).total_seconds() < ttl:
         return hit[1]
     items = [(c, MARKET.get(c, "KS")) for c in codes]
     out, step = {}, 150
@@ -274,7 +277,7 @@ with tab_scan:
         only_high = st.toggle(f"신고가 {sg.NEAR_HIGH_PCT:.0f}% 안쪽만", value=False)
         show_watch = st.toggle("'관찰'(조건 2개) 종목도 같이 보기", value=False)
     if scope == "전체 종목":
-        st.caption(f"상장 개별 종목 {len(UNI):,}개를 다 봐요. 처음엔 2~4분 걸리고, 1시간 동안은 결과를 재사용해요.")
+        st.caption(f"상장 개별 종목 {len(UNI):,}개를 다 봐요. 처음엔 2~4분 걸리고, 장중엔 10분·장 마감 후엔 1시간 동안 결과를 재사용해요.")
     if st.button("스캔 시작", type="primary"):
         names = dict(NAMES)
         if scope == "관심 종목":
@@ -327,6 +330,10 @@ with tab_scan:
         nb = sum(r[1]["verdict"] == "바닥 매수 신호" for r in res)
         ns = sum(r[1]["verdict"] == "매도 신호" for r in res)
         html(ui.kpi([("분석 종목", f"{len(res):,}"), ("바닥 매수", str(nb)), ("매도", str(ns))]))
+        _n = datetime.now(KST)
+        if _n.weekday() < 5 and 900 <= _n.hour * 100 + _n.minute < 1530:
+            st.warning("지금은 장중이라 오늘 봉이 아직 완성되지 않았어요. 신호는 '잠정'이고 15:30 종가에 확정돼요. "
+                       "(시세는 약 15~20분 지연)")
         if failed:
             st.caption(f"{failed:,}종목은 데이터가 부족해서 뺐어요 (신규 상장·거래정지 등).")
         # 전체 스캔은 신호 뜬 종목만 카드로, 관심종목은 전부
@@ -502,8 +509,19 @@ with tab_cal:
         html(ui.month_grid(y, m, evs))
         st.caption("노란색 = 중요 일정 · 초록 = 실적 발표 · 파랑 = 미국·해외 · 분홍 = 한국")
         month_evs = [e for e in evs if e[0].startswith(ym) and e[0] >= date.today().isoformat()]
-        html("".join(ui.event(d, t, c, title, imp, note) for d, t, c, title, kind, imp, note in month_evs)
-             or ui.empty("이번 달 남은 일정이 없어요."))
+        days_ = sorted({e[0] for e in month_evs})
+        if days_:
+            html("<div class='r-h' style='margin-top:6px'>날짜를 눌러서 자세히 보기</div>")
+            pick_d = st.pills("날짜", days_, default=days_[0], key=f"day_{ym}",
+                              format_func=lambda x: f"{int(x[5:7])}/{int(x[8:])}({ui.WEEK[date.fromisoformat(x).weekday()]})"
+                                                    f"{' ★' if any(e[0] == x and e[5] >= 3 for e in month_evs) else ''}",
+                              label_visibility="collapsed")
+            for e in [e for e in month_evs if e[0] == (pick_d or days_[0])]:
+                html(ui.event_detail(e, mc.guide_for(e)))
+            with st.expander("이번 달 일정 전체 목록"):
+                html("".join(ui.event(d, t, c, title, imp, note) for d, t, c, title, kind, imp, note in month_evs))
+        else:
+            html(ui.empty("이번 달 남은 일정이 없어요."))
 
     html("<div class='r-h'>지표 나오면 해석해 보기</div>")
     opts = [e for e in mc.EVENTS if e[0] >= date.today().isoformat() and e[4] in mc.INTERP]

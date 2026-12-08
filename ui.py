@@ -95,6 +95,8 @@ a.nw:last-child{border-bottom:0}
 a.nw b{display:block;font-size:13.5px;font-weight:600;color:var(--ink);line-height:1.45}
 a.nw span{font-size:11.5px;color:var(--sub)}
 .why{margin:2px 0 6px}.why a.nw{padding:2px 0 4px;border:0}.why a.nw b{font-size:12.5px;color:#c9d1de;font-weight:500}
+.gd{margin-top:10px;font-size:14px;line-height:1.55;color:var(--ink)}
+.gd em{display:block;font-style:normal;font-size:12.5px;font-weight:800;margin-bottom:2px}
 .cal-title{text-align:center;font-size:20px;font-weight:800;color:var(--ink)}
 [data-testid=stHorizontalBlock]{flex-wrap:nowrap!important;gap:8px!important}
 [data-testid=stHorizontalBlock]>[data-testid=stColumn]{min-width:0!important;width:auto!important}
@@ -361,3 +363,17 @@ def past_signal(kind: str, d: str, close: float, detail: str, upto: float | None
     return (f"<div class='r-card' style='border-left:4px solid {c}'><div class='hd'><div><span class='nm'>{esc(d)}</span>"
             f"<span class='cd'>그날 종가 {close:,.0f}원</span></div><span class='v {'v-buy' if buy else 'v-sell'}'>{lab}</span></div>"
             f"<div class='why2'>{lines}</div>{f'<div class=chips>{res}</div>' if res else ''}{nw}</div>")
+
+
+def event_detail(e: tuple, g: dict) -> str:
+    """날짜를 눌렀을 때: 일정 설명 + 이렇게 나오면 오름/내림 + 주의할 점."""
+    d, t, c, title, kind, imp, note = e
+    flag = {"US": "미국", "KR": "한국", "JP": "일본", "TW": "대만"}.get(c, "")
+    sec = lambda lab, items, colr: (f"<div class='gd'><em style='color:{colr}'>{lab}</em>"  # noqa: E731
+                                    + "".join(f"<div>• {esc(x)}</div>" for x in items) + "</div>") if items else ""
+    return (f"<div class='r-card'><div class='hd'><div><span class='nm'>{esc(title)}</span></div>"
+            f"<span class='pill {'p-us' if c != 'KR' else 'p-kr'}'>{flag} {esc(t) if t else ''}</span></div>"
+            f"{f'<div class=foot style=font-size:14px;color:#c9d1de>{esc(note)}</div>' if note else ''}"
+            f"{sec('이렇게 나오면 오를 가능성 ↑', g.get('up'), UP)}"
+            f"{sec('이렇게 나오면 내릴 가능성 ↑', g.get('down'), DOWN)}"
+            f"{sec('주의할 점', g.get('caution'), '#ffc24b')}</div>")

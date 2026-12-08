@@ -33,6 +33,8 @@ BUY = {
     "b_oversold": "급락·과매도 구간",
     "b_capit": "투매(대량 거래·긴 아래꼬리)",
     "b_reversal": "전날 고가 돌파 반등",
+    "b_base_break": "횡보 박스 상단(전고점) 돌파",
+    "b_retest": "돌파 후 눌림 → 재돌파",
 }
 SELL = {
     "s_ma20_break": "20일선 종가 이탈",
@@ -79,6 +81,31 @@ def flags(df: pd.DataFrame) -> pd.DataFrame:
     d["b_capit"] = capit_day.astype(float).rolling(5).max().eq(1)
     d["b_reversal"] = (c > h.shift(1)) & (c > o) & (c >= c.shift(1) * 1.015)
     d["capit_low"] = l.rolling(5).min()
+
+    # --- 고점 찍고 몇 달 횡보 → 전고점 돌파 → 짧은 조정 → 재돌파 (연우 님 선호 패턴) ---
+    old_top = h.shift(30).rolling(90, min_periods=40).max()     # 1~4개월 전에 찍은 고점 (오래된 저항선)
+    recent = h.shift(1).rolling(29, min_periods=20).max()        # 최근 한 달 고점
+    d["box_top"] = np.fmax(old_top, recent)
+    d["box_bot"] = l.shift(1).rolling(60, min_periods=40).min()
+    stayed_under = recent <= old_top * 1.03                      # 최근 한 달은 그 고점 밑에서 횡보
+    depth = 1 - d["box_bot"] / d["box_top"]
+    breakout = ((c > d["box_top"]) & (c.shift(1) <= d["box_top"].shift(1)) & stayed_under
+                & depth.between(0.08, 0.45) & (v >= vol20 * 1.3))
+    # 전고점이 며칠 전이었는지 (설명용)
+    am = h.shift(30).rolling(90, min_periods=40).apply(np.argmax, raw=True)
+    d["top_age"] = (h.shift(30).rolling(90, min_periods=40).count() - 1 - am) + 30
+    d["b_base_break"] = breakout
+    lvl = pd.Series(np.where(breakout, d["box_top"], np.nan), index=d.index).ffill(limit=30)
+    since = pd.Series(np.where(breakout, 0.0, np.nan), index=d.index)
+    since = since.ffill(limit=30).notna().astype(int).groupby(breakout.cumsum()).cumsum() - 1   # 돌파 후 며칠째
+    d["break_lvl"] = lvl
+    post_high = h.where(lvl.notna()).groupby(breakout.cumsum()).cummax()   # 돌파 후 찍은 최고가
+    pulled = c.shift(1) <= post_high.shift(1) * 0.95                        # 어제까지 그 고점보다 5% 이상 눌려 있었음
+    r0 = (lvl.notna() & (since >= 4) & pulled & (l.rolling(5).min() <= lvl * 1.05)
+          & (c >= lvl * 0.97) & (c > h.shift(1)) & (c > o) & (c > lvl))
+    d["b_retest"] = r0 & ~r0.shift(1, fill_value=False)                      # 재돌파 첫날만
+    # 단기 과열: 이미 많이 오른 자리면 매수 신호 보류
+    d["overheat"] = (c / ma20 > 1.15) | (r > 72) | (c / c.shift(20) > 1.30)
 
     d["s_ma20_break"] = (c < ma20) & (c.shift(1) >= ma20.shift(1))
     d["s_top_bear"] = (c < o) & (v >= vol20 * 2) & (h >= d["high20"] * 0.97)
@@ -128,12 +155,18 @@ def rebound(d: pd.DataFrame) -> pd.Series:
     return d["b_oversold"] & d["b_capit"] & d["b_reversal"] & d["valid"]
 
 
+def pattern_buy(d: pd.DataFrame) -> pd.Series:
+    """패턴 매수: 급락 후 반등 / 박스 돌파 / 돌파 후 재돌파 (점수와 별개로 바로 신호)."""
+    return (rebound(d) | d["b_base_break"] | d["b_retest"]) & d["valid"]
+
+
 def verdicts(d: pd.DataFrame, model: dict | None) -> tuple[pd.Series, pd.Series]:
     bs, ss = score(d, model)
     bt = model["buy_threshold"] if model else BUY_MIN_RULES
     st = model["sell_threshold"] if model else SELL_MIN_RULES
     sell = (ss >= st) & d["valid"]
-    buy = (((bs >= bt) & d["valid"]) | rebound(d)) & ~sell
+    # 단기 과열(20일선보다 15%↑, RSI 72↑, 20일간 30%↑)이면 매수 신호를 내지 않음 → 고점 추격 방지
+    buy = ((((bs >= bt) & d["valid"]) | pattern_buy(d)) & ~d["overheat"].fillna(False)) & ~sell
     return buy, sell
 
 
@@ -242,6 +275,12 @@ def details(d: pd.DataFrame, i: int, keys: list[str]) -> list[str]:
             out.append(f"최근 5일 안에 거래량이 터지며 {f(r.capit_low)}까지 찍고 말려 올라간 날이 있어요 → 던질 사람은 다 던진 '투매' 흔적이에요")
         elif k == "b_reversal":
             out.append(f"오늘 종가({f(r.close)})가 전날 고가({f(p.high)})를 넘었어요({((r.close / p.close) - 1) * 100:+.1f}%) → 반등이 시작됐다는 확인 신호예요")
+        elif k == "b_base_break":
+            out.append(f"{int(r.top_age)}일 전 고점 {f(r.box_top)}을 넘지 못하고 횡보하다가 오늘 {f(r.close)}로 돌파했어요"
+                       f"(거래량 {vr:.1f}배) → 오래 묶여 있던 매물을 다 소화하고 새 구간으로 올라선 신호예요")
+        elif k == "b_retest":
+            out.append(f"최근 {f(r.break_lvl)} 돌파 뒤 그 근처까지 눌렸다가 오늘 전날 고가를 다시 넘었어요 → "
+                       f"돌파 자리가 지지선으로 바뀐 걸 확인한 재돌파예요")
         elif k == "s_ma20_break":
             out.append(f"종가 {f(r.close)}가 20일선({f(r.ma20)}) 아래로 내려갔어요 → 단기 추세가 꺾였어요")
         elif k == "s_top_bear":
@@ -262,6 +301,9 @@ def analyze(df: pd.DataFrame, model: dict | None = None) -> dict:
     i = len(d) - 1
     r = d.iloc[i]
     is_rebound = bool(rebound(d).iloc[i]) and not bool(sell_v.iloc[i])
+    pat = ("돌파 후 재돌파" if r.b_retest else "박스 돌파" if r.b_base_break else "급락 후 반등" if is_rebound
+           else "눌림목") if bool(buy_v.iloc[i]) else ""
+    overheat = bool(r.overheat) if r.overheat == r.overheat else False
     buy = [BUY[k] for k in BUY if r[k]]
     sell = [SELL[k] for k in SELL if r[k]]
     gap = (r.high52 - r.close) / r.high52 * 100 if r.high52 else np.nan
@@ -269,6 +311,8 @@ def analyze(df: pd.DataFrame, model: dict | None = None) -> dict:
         verdict = "매도 신호"
     elif buy_v.iloc[i]:
         verdict = "바닥 매수 신호"
+    elif bool(r.overheat) and len(buy) >= 2:
+        verdict = "과열(매수 보류)"
     elif sell:
         verdict = "주의"
     elif len(buy) >= 2:
@@ -278,7 +322,9 @@ def analyze(df: pd.DataFrame, model: dict | None = None) -> dict:
     return {"date": r.date, "close": float(r.close), "rsi": float(r.rsi), "high52": float(r.high52),
             "gap_to_high_pct": round(float(gap), 1), "near_high": bool(r.b_near_high),
             "buy": buy, "sell": sell, "verdict": verdict,
-            "stop": float(r.capit_low) if is_rebound else float(r.stop), "rebound": is_rebound,
+            "stop": (float(r.capit_low) if is_rebound else float(r.break_lvl) * 0.97 if pat in ("박스 돌파", "돌파 후 재돌파")
+                     else float(r.stop)),
+            "rebound": is_rebound, "pattern": pat, "overheat": overheat,
             "detail_map": {k: details(d, i, [k])[0] for k in list(BUY) + list(SELL) if r[k]},
             "buy_detail": details(d, i, [k for k in BUY if r[k]]),
             "sell_detail": details(d, i, [k for k in SELL if r[k]]),
@@ -306,6 +352,8 @@ WHY = {
     "b_oversold": "단기로 과하게 떨어진 구간",
     "b_capit": "투매(대량 거래) 흔적",
     "b_reversal": "전날 고가를 뚫는 반등",
+    "b_base_break": "몇 달 횡보 끝에 전고점 돌파",
+    "b_retest": "돌파 후 눌렸다가 재돌파",
     "s_ma20_break": "종가가 20일선 아래로 이탈",
     "s_top_bear": "고점 근처에서 거래량 실린 음봉",
     "s_rsi_hot": "RSI가 과열(70)을 찍고 꺾임",
@@ -320,7 +368,10 @@ def reason(a: dict, model: dict | None) -> str:
     keys_s = [k for k, v in SELL.items() if v in a["sell"]]
     if a["verdict"] == "바닥 매수 신호":
         keys, res, tail = keys_b, (model or {}).get("buy_result", {}), "바닥 매수 신호예요."
-        if a.get("rebound"):
+        if a.get("pattern") in ("박스 돌파", "돌파 후 재돌파"):
+            tail = (f"{a['pattern']} 신호예요. 돌파한 자리({a['stop'] / 0.97:,.0f}원) 아래로 다시 내려가면(-3%) "
+                    f"가짜 돌파로 보고 손절하는 게 원칙이에요.")
+        elif a.get("rebound"):
             tail = f"급락 후 반등 신호예요. 투매 때 찍은 저점({a['stop']:,.0f}원)을 깨면 바로 손절하는 게 원칙이에요."
     elif a["verdict"] == "매도 신호":
         keys, res, tail = keys_s, (model or {}).get("sell_result", {}), "매도·손절을 고려할 때예요."
@@ -330,6 +381,8 @@ def reason(a: dict, model: dict | None) -> str:
         side = model["buy"] if a["verdict"] == "바닥 매수 신호" else model["sell"]
         keys = sorted(keys, key=lambda k: -side.get(k, {}).get("w", 0))
     dm = a.get("detail_map", {})
+    first = ["b_retest", "b_base_break", "b_capit", "b_oversold", "b_reversal"]
+    keys = [k for k in first if k in keys] + [k for k in keys if k not in first]
     lines = [dm.get(k, WHY[k]) for k in keys]
     txt = "\n".join(f"• {x}" for x in lines[:4]) + f"\n→ {tail}"
     if res:
