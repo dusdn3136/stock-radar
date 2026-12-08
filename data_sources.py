@@ -121,7 +121,8 @@ def kis_price(code: str) -> dict:
     o = _get("/uapi/domestic-stock/v1/quotations/inquire-price", "FHKST01010100",
              {"FID_COND_MRKT_DIV_CODE": "J", "FID_INPUT_ISCD": code}).get("output", {})
     return {"code": code, "price": float(o.get("stck_prpr", 0) or 0), "chg_pct": float(o.get("prdy_ctrt", 0) or 0),
-            "sector": o.get("bstp_kor_isnm", ""), "amount_eok": float(o.get("acml_tr_pbmn", 0) or 0) / 1e8}
+            "sector": o.get("bstp_kor_isnm", ""), "amount_eok": float(o.get("acml_tr_pbmn", 0) or 0) / 1e8,
+            "cap_eok": float(o.get("hts_avls", 0) or 0)}
 
 
 def kis_sector(code: str) -> str:
@@ -155,7 +156,53 @@ def kis_night_futures() -> dict | None:
     price = float(o.get("futs_prpr", 0) or 0)
     if not price:
         return None
-    return {"price": price, "chg_pct": float(o.get("futs_prdy_ctrt", 0) or 0), "code": code}
+    base = float(o.get("futs_sdpr", 0) or 0)   # 야간 기준가 = 오늘 주간장 종가
+    chg = (price / base - 1) * 100 if base else float(o.get("futs_prdy_ctrt", 0) or 0)
+    return {"price": price, "chg_pct": chg, "code": code}
+
+
+# ---------------- 회사 소개 · 뉴스 ----------------
+UA = {"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/120 Safari/537.36"}
+
+
+def company_summary(code: str) -> str:
+    """네이버 증권 '기업개요' 첫 문장들. 실패하면 빈 문자열."""
+    import re
+    from html import unescape
+    r = requests.get(f"https://finance.naver.com/item/main.naver?code={code}", headers=UA, timeout=8)
+    r.encoding = r.apparent_encoding or "euc-kr"
+    m = re.search(r'id="summary_info".*?</div>', r.text, re.S)
+    if not m:
+        return ""
+    ps = [unescape(re.sub(r"<[^>]+>", "", x)).strip() for x in re.findall(r"<p>(.*?)</p>", m.group(0), re.S)]
+    txt = " ".join(p for p in ps if p)
+    return txt[:220] + ("…" if len(txt) > 220 else "")
+
+
+def news(name: str, n: int = 3, days: int = 2) -> list[dict]:
+    """구글 뉴스 RSS에서 최근 기사 제목. [{title, link, source, when}]"""
+    import xml.etree.ElementTree as ET
+    from email.utils import parsedate_to_datetime
+    from urllib.parse import quote
+    url = f"https://news.google.com/rss/search?q={quote(chr(34) + name + chr(34) + ' 주가')}&hl=ko&gl=KR&ceid=KR:ko"
+    r = requests.get(url, headers=UA, timeout=8)
+    root = ET.fromstring(r.content)
+    out, now = [], datetime.now().astimezone()
+    for it in root.iter("item"):
+        try:
+            when = parsedate_to_datetime(it.findtext("pubDate"))
+        except Exception:
+            continue
+        if (now - when).days > days:
+            continue
+        title = it.findtext("title") or ""
+        src = it.findtext("source") or ""
+        if src and title.endswith(" - " + src):
+            title = title[: -len(src) - 3]
+        out.append({"title": title, "link": it.findtext("link") or "", "source": src,
+                    "when": when.astimezone().strftime("%m/%d %H:%M")})
+    out.sort(key=lambda x: x["when"], reverse=True)
+    return out[:n]
 
 
 # ---------------- 야후 (무료) ----------------
@@ -172,6 +219,26 @@ def yf_intraday(symbol: str) -> pd.DataFrame:
     import yfinance as yf
     h = yf.Ticker(symbol).history(period="1d", interval="5m")
     return h.reset_index()[["Datetime", "Close"]] if len(h) else pd.DataFrame()
+
+
+def yf_since_kr_close(symbol: str) -> float | None:
+    """한국장 마감(15:30) 이후 몇 % 움직였는지. 내일 코스피에 실제로 영향을 주는 건 이 부분."""
+    import yfinance as yf
+    from zoneinfo import ZoneInfo
+    h = yf.Ticker(symbol).history(period="5d", interval="5m")
+    if h.empty:
+        return None
+    idx = h.index.tz_convert(ZoneInfo("Asia/Seoul"))
+    now = idx[-1]
+    cut = now.replace(hour=15, minute=30, second=0, microsecond=0)
+    if now < cut:                      # 아직 오늘 장 마감 전이면 전날 15:30 기준
+        cut -= timedelta(days=1)
+        while cut.weekday() >= 5:
+            cut -= timedelta(days=1)
+    before = h["Close"][idx <= cut]
+    if before.empty:
+        return None
+    return (float(h["Close"].iloc[-1]) / float(before.iloc[-1]) - 1) * 100
 
 
 def yf_daily(code: str, market: str = "KS") -> pd.DataFrame:

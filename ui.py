@@ -78,6 +78,29 @@ details.solo summary{cursor:pointer;color:var(--sub);font-size:14px;font-weight:
 .kpi div{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:10px 12px}
 .kpi b{display:block;font-size:20px;font-weight:800;color:var(--ink);font-variant-numeric:tabular-nums}
 .kpi span{font-size:12px;color:var(--sub);font-weight:600}
+.row.lr{grid-template-columns:minmax(0,8.5em) minmax(0,1fr) auto}
+.row .a small{display:block;font-size:12.5px;color:var(--sub);font-weight:600;font-variant-numeric:tabular-nums}
+.why2{margin-top:10px;font-size:14.5px;line-height:1.55;color:var(--ink);background:var(--card2);border-radius:10px;padding:10px 12px}
+.info{margin-top:12px;border-top:1px solid var(--line);padding-top:10px}
+.ab{font-size:13.5px;color:#c9d1de;line-height:1.55;margin-bottom:8px}
+.ab em{display:block;font-style:normal;font-size:12px;font-weight:800;color:var(--sub);margin-bottom:3px}
+a.nw{display:block;text-decoration:none;padding:6px 0;border-bottom:1px dashed var(--line)}
+a.nw:last-child{border-bottom:0}
+a.nw b{display:block;font-size:13.5px;font-weight:600;color:var(--ink);line-height:1.45}
+a.nw span{font-size:11.5px;color:var(--sub)}
+.why{margin:2px 0 6px}.why a.nw{padding:2px 0 4px;border:0}.why a.nw b{font-size:12.5px;color:#c9d1de;font-weight:500}
+.cal{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:4px;margin:6px 0 14px}
+.cal .wd{font-size:12px;font-weight:700;color:var(--sub);text-align:center;padding:4px 0}
+.cal .wd.sun{color:#ff8a8e}.cal .wd.sat{color:#86a9ff}
+.cal .dy{background:var(--card);border:1px solid var(--line);border-radius:10px;min-height:68px;padding:5px 4px;overflow:hidden}
+.cal .dy.off{background:transparent;border-color:transparent}
+.cal .dy.today{border-color:var(--gold);box-shadow:inset 0 0 0 1px var(--gold)}
+.cal .dy.hol{background:#1a1420}
+.cal .n{font-size:12.5px;font-weight:800;color:var(--ink)}
+.cal .n.sun{color:#ff8a8e}.cal .n.sat{color:#86a9ff}
+.cal .e{display:block;font-size:10.5px;font-weight:700;line-height:1.25;border-radius:5px;padding:2px 3px;margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.cal .e.us{background:#22305a;color:#b9ccff}.cal .e.kr{background:#3a2230;color:#ffb3bb}.cal .e.hot{background:var(--gold);color:#1b1300}
+.cal .e.h{background:transparent;color:var(--sub);font-weight:600;padding:0 2px}
 </style>
 """
 
@@ -155,29 +178,51 @@ def event(d: str, t: str, c: str, title: str, imp: int, note: str) -> str:
 VCLS = {"바닥 매수 신호": "v-buy", "매도 신호": "v-sell", "관찰": "v-watch", "주의": "v-warn"}
 
 
-def signal_card(code: str, name: str, theme: str, a: dict) -> str:
+def signal_card(code: str, name: str, theme: str, a: dict, about: str = "", news: list | None = None,
+                why: str = "", cap: str = "") -> str:
     v = a["verdict"] if a["verdict"] != "-" else "신호 없음"
     gap = max(0.0, a["gap_to_high_pct"])
     fill = max(4.0, 100 - gap * 2)            # 신고가 50% 아래면 0, 신고가면 100
     hc = "#ffc24b" if a["near_high"] else "#5b6b8c"
     chips = "".join(f"<span class='chip b'>{esc(x)}</span>" for x in a["buy"]) + \
             "".join(f"<span class='chip s'>{esc(x)}</span>" for x in a["sell"])
-    th = f"<span class='chip'>{esc(theme)}</span>" if theme else ""
+    th = (f"<span class='chip'>{esc(cap)}</span>" if cap else "") + (f"<span class='chip'>{esc(theme)}</span>" if theme else "")
     return (f"<div class='r-card'><div class='hd'><div><span class='nm'>{esc(name or code)}</span>"
             f"<span class='cd'>{esc(code)}</span></div><span class='v {VCLS.get(v, 'v-none')}'>{esc(v)}</span></div>"
             f"<div class='chips'>{th}{chips or '<span class=chip>조건 충족 없음</span>'}</div>"
+            f"{f'<div class=why2>{esc(why)}</div>' if why else ''}"
             f"<div class='hi'><div class='lb'><span>52주 신고가까지 {gap:.1f}%</span>"
             f"<span>{a['close']:,.0f}원 / RSI {a['rsi']:.0f}</span></div>"
             f"<div class='bar'><i style='width:{fill:.0f}%;background:{hc}'></i></div></div>"
-            f"<div class='foot'>손절 기준 {a['stop']:,.0f}원 (최근 10일 저점)</div></div>")
+            f"<div class='foot'>손절 기준 {a['stop']:,.0f}원 (최근 10일 저점)</div>{info(about, news)}</div>")
+
+
+def news_html(news: list | None) -> str:
+    if not news:
+        return ""
+    return "".join(
+        f"<a class='nw' href='{esc(x['link'])}' target='_blank'><b>{esc(x['title'])}</b>"
+        f"<span>{esc(x['source'])} · {esc(x['when'])}</span></a>"
+        for x in news if str(x.get("link", "")).startswith("https://"))
+
+
+def info(about: str, news: list | None) -> str:
+    if not about and not news:
+        return ""
+    a = f"<div class='ab'><em>어떤 회사?</em>{esc(about)}</div>" if about else ""
+    n = f"<div class='ab'><em>오늘 관련 뉴스</em>{news_html(news)}</div>" if news else ""
+    return f"<div class='info'>{a}{n}</div>"
 
 
 def sector_block(name: str, rows: list[dict], total: int | None = None) -> str:
     avg = sum(r["chg_pct"] for r in rows) / len(rows)
     mx = max(r["chg_pct"] for r in rows) or 1
     body = "".join(
-        f"<div class='row'><span class='a'>{esc(r['name'])}</span><span class='bar'><i style='width:{r['chg_pct'] / mx * 100:.0f}%'></i></span>"
-        f"<span class='c'>+{r['chg_pct']:.1f}%</span></div>" for r in rows)
+        f"<div class='row lr'><span class='a'>{esc(r['name'])}<small>{r.get('price', 0):,.0f}원</small></span>"
+        f"<span class='bar'><i style='width:{r['chg_pct'] / mx * 100:.0f}%'></i></span>"
+        f"<span class='c'>+{r['chg_pct']:.1f}%</span></div>"
+        + (f"<div class='why'>{news_html(r.get('news', [])[:1])}</div>" if r.get("news") else "")
+        for r in rows)
     amt = sum(r.get("amount_eok", 0) for r in rows)
     return (f"<div class='sec'><div class='top'><span class='tn'>{esc(name)}</span><span class='ta'>+{avg:.1f}%</span></div>"
             f"<div class='ts'>{f'{total}종목 중 ' if total else ''}{len(rows)}종목 +5% 이상 · 거래대금 {amt:,.0f}억</div>{body}</div>")
@@ -213,3 +258,42 @@ def edge_bars(title: str, rows: list[tuple[str, float, float, int]]) -> str:
                  f"<span class='c' style='color:{c}'>{e:+.2f}%p</span></div>"
                  f"<div style='font-size:12px;color:var(--sub);margin:2px 0 4px'>오른 확률 {win:.0f}% · {nn}번</div>")
     return f"<div class='sec'><div class='tn' style='font-size:16px;font-weight:800;color:var(--ink)'>{esc(title)}</div>{body}</div>"
+
+
+SHORT = {"fomc": "FOMC", "inflation": None, "jobs": "고용", "bok": "금통위", "expiry": "만기", "holiday": "휴장", "other": None}
+
+
+def short_label(title: str, kind: str) -> str:
+    for k in ("CPI", "PPI", "PCE", "GDP", "JOLTS"):
+        if k in title:
+            return k
+    lab = SHORT.get(kind)
+    if lab:
+        return lab
+    return title.split()[-1][:5]
+
+
+def month_grid(year: int, month: int, events: list) -> str:
+    import calendar as _c
+    cal = _c.Calendar(firstweekday=6)          # 일요일 시작
+    by: dict[str, list] = {}
+    for e in events:
+        by.setdefault(e[0], []).append(e)
+    head = "".join(f"<div class='wd{' sun' if i == 0 else ' sat' if i == 6 else ''}'>{w}</div>"
+                   for i, w in enumerate("일월화수목금토"))
+    cells, today = "", date.today()
+    for d in cal.itermonthdates(year, month):
+        if d.month != month:
+            cells += "<div class='dy off'></div>"
+            continue
+        evs = by.get(d.isoformat(), [])
+        wd = (d.weekday() + 1) % 7
+        cls = "dy" + (" today" if d == today else "") + (" hol" if any(e[4] == "holiday" for e in evs) else "")
+        tags = ""
+        for e in sorted(evs, key=lambda e: -e[5]):
+            c = "h" if e[4] == "holiday" else ("hot" if e[5] >= 3 else "us" if e[2] == "US" else "kr")
+            flag = ("🇺🇸 " if e[2] == "US" else "🇰🇷 ") if e[4] == "holiday" else ""
+            tags += f"<span class='e {c}'>{flag}{esc(short_label(e[3], e[4]))}</span>"
+        cells += (f"<div class='{cls}'><div class='n{' sun' if wd == 0 else ' sat' if wd == 6 else ''}'>{d.day}</div>"
+                  f"{tags}</div>")
+    return f"<div class='cal'>{head}{cells}</div>"

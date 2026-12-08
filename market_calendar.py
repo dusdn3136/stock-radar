@@ -82,21 +82,30 @@ def judge(kind: str, actual: float, forecast: float) -> tuple[str, str, str]:
     return (head, body, "green" if good else "red")
 
 
-def futures_comment(nq_chg: float | None, night_chg: float | None = None) -> tuple[str, str]:
-    """장중 나스닥 선물 / 야간선물 등락으로 코스피 방향 코멘트."""
-    if nq_chg is None:
-        return ("나스닥 선물 데이터를 못 받았어요.", "gray")
-    x = nq_chg
-    if x <= -1.0:
-        msg, col = f"나스닥 선물 {x:+.2f}% 급락 → 코스피도 약세 가능성 높아요. 반도체 대형주·외국인 매도 주의.", "red"
-    elif x <= -0.3:
-        msg, col = f"나스닥 선물 {x:+.2f}% 하락 → 코스피 상단이 눌릴 수 있어요. 신규 매수는 신중하게.", "red"
-    elif x < 0.3:
-        msg, col = f"나스닥 선물 {x:+.2f}% 보합 → 코스피는 국내 수급·개별 이슈 따라 움직일 가능성.", "gray"
-    elif x < 1.0:
-        msg, col = f"나스닥 선물 {x:+.2f}% 상승 → 코스피에도 우호적, 기술주 중심 강세 기대.", "green"
-    else:
-        msg, col = f"나스닥 선물 {x:+.2f}% 급등 → 코스피 강세 가능성 높아요. 반도체·성장주 주목.", "green"
-    if night_chg is not None:
-        msg += f" (코스피200 야간선물 {night_chg:+.2f}%)"
-    return msg, col
+def futures_comment(nq: float | None, night: float | None = None) -> tuple[str, str]:
+    """nq: 나스닥 선물이 한국장 마감 후 움직인 %, night: 코스피200 야간선물(오늘 주간 종가 대비 %).
+    야간선물이 내일 코스피를 가장 직접적으로 보여주고, 나스닥 선물은 그 이유를 설명해줌."""
+    def lvl(x, big, small):
+        return 2 if x >= big else 1 if x >= small else -2 if x <= -big else -1 if x <= -small else 0
+
+    if night is None and nq is None:
+        return ("선물 데이터를 못 받았어요.", "gray")
+    if night is None:   # 야간선물 없을 때는 나스닥만
+        k = lvl(nq, 1.0, 0.3)
+        txt = {2: "코스피 강세 가능성 높아요. 반도체·성장주 주목.", 1: "코스피에도 우호적이에요.",
+               0: "코스피는 국내 수급·개별 이슈 따라 움직일 가능성.", -1: "코스피 상단이 눌릴 수 있어요. 신규 매수는 신중하게.",
+               -2: "코스피도 약세 가능성 높아요. 반도체 대형주·외국인 매도 주의."}[k]
+        return (f"한국장 마감 후 나스닥 선물 {nq:+.2f}% → {txt}", "green" if k > 0 else "red" if k < 0 else "gray")
+
+    k = lvl(night, 1.0, 0.3)
+    head = {2: "내일 코스피 강하게 출발할 가능성", 1: "내일 코스피 소폭 상승 출발 예상", 0: "내일 코스피 보합 출발 예상",
+            -1: "내일 코스피 소폭 하락 출발 예상", -2: "내일 코스피 약하게 출발할 가능성"}[k]
+    msg = f"{head} (야간선물 {night:+.2f}%)"
+    if nq is not None:
+        nk = lvl(nq, 1.0, 0.3)
+        if nk * k < 0 or (nk != 0 and k == 0) or (nk == 0 and k != 0):
+            why = "나스닥과 따로 움직이는 중 → 환율·외국인 수급 같은 국내 요인 영향이 커요."
+        else:
+            why = "나스닥 흐름과 같은 방향이에요."
+        msg += f" · 장 마감 후 나스닥 선물 {nq:+.2f}%, {why}"
+    return msg, ("green" if k > 0 else "red" if k < 0 else "gray")

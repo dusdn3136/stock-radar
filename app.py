@@ -54,6 +54,7 @@ UNI = get_universe()
 if len(UNI):
     NAMES = {**NAMES, **dict(zip(UNI.code, UNI.name))}
 MARKET = dict(zip(UNI.code, UNI.market)) if len(UNI) else {}
+SIZE = {c: z for c, z in zip(UNI.code, UNI["size"]) if z} if len(UNI) else {}
 BY_NAME = {v.replace(" ", "").upper(): k for k, v in NAMES.items()}
 
 
@@ -113,6 +114,61 @@ def get_quote(sym: str):
         return None
 
 
+def scan_data(codes: tuple, progress=None) -> dict:
+    """여러 종목 일봉을 야후에서 한 번에 (1시간 캐시). 시장(KS/KQ) 모르면 둘 다 시도."""
+    key = hash(codes)
+    box = scan_cache()
+    hit = box.get(key)
+    if hit and (datetime.now() - hit[0]).seconds < 3600:
+        return hit[1]
+    items = [(c, MARKET.get(c, "KS")) for c in codes]
+    out, step = {}, 150
+    for i in range(0, len(items), step):
+        if progress:
+            progress(min(1.0, (i + step) / max(len(items), 1)), f"일봉 받는 중 {min(i + step, len(items)):,}/{len(items):,}")
+        try:
+            out.update(ds.yf_bulk(items[i:i + step], period="2y"))
+        except Exception:
+            pass
+    retry = [(c, "KQ" if m == "KS" else "KS") for c, m in items if c not in out and c not in MARKET]
+    if retry:
+        try:
+            out.update(ds.yf_bulk(retry, period="2y"))
+        except Exception:
+            pass
+    box[key] = (datetime.now(), out)
+    return out
+
+
+@st.cache_resource
+def scan_cache() -> dict:
+    return {}
+
+
+@st.cache_data(ttl=21600, show_spinner=False)
+def get_about(code: str) -> str:
+    try:
+        return ds.company_summary(code)
+    except Exception:
+        return ""
+
+
+@st.cache_data(ttl=1800, show_spinner=False)
+def get_news(name: str) -> list:
+    try:
+        return ds.news(name)
+    except Exception:
+        return []
+
+
+@st.cache_data(ttl=60, show_spinner=False)
+def get_since(sym: str):
+    try:
+        return ds.yf_since_kr_close(sym)
+    except Exception:
+        return None
+
+
 @st.cache_data(ttl=60, show_spinner=False)
 def get_intraday(sym: str) -> list[float]:
     try:
@@ -144,9 +200,14 @@ with tab_home:
         html("<div class='r-grid'>" + "".join(cards) + "</div>")
         if ds.kis_ready() and not night:
             st.caption(f"야간선물 시세를 못 받았어요 ({night_err or '응답 없음'}). 야간장은 18:00~다음날 05:00예요.")
-        nq = qs["NQ=F"]["chg_pct"] if qs["NQ=F"] else None
-        msg, col = mc.futures_comment(nq, night["chg_pct"] if night else None)
-        html(ui.call(msg, col, f"선물은 약 10분 지연 · 1분마다 갱신 · {datetime.now(KST):%H:%M} 기준"))
+        now = datetime.now(KST)
+        if now.weekday() < 5 and 900 <= now.hour * 100 + now.minute < 1530:   # 정규장 중: 나스닥 선물 따라감
+            nq = qs["NQ=F"]["chg_pct"] if qs["NQ=F"] else None
+            msg, col = mc.futures_comment(nq, None)
+            msg = msg.replace("한국장 마감 후 나스닥 선물", "장중 나스닥 선물")
+        else:                                                                 # 장 마감 후: 야간선물 + 마감 후 나스닥
+            msg, col = mc.futures_comment(get_since("NQ=F"), night["chg_pct"] if night else None)
+        html(ui.call(msg, col, f"야간선물은 실시간(한투) · 나스닥·S&P 선물은 약 10분 지연(야후) · {datetime.now(KST):%H:%M} 기준"))
 
     live_panel()
     html("<div class='r-h'>다가오는 일정</div>")
@@ -162,50 +223,86 @@ with tab_scan:
                    "ETF·ETN은 빼고 개별 종목만 봐요.")
     else:
         st.caption("아직 학습 전이라 기본 규칙(매수 조건 3개, 매도 2개)으로 신호를 내요. 아래 '신호 학습'을 한 번 돌려주세요.")
+    scope = st.segmented_control("스캔 범위", ["전체 종목", "거래량 상위", "관심 종목"], default="전체 종목",
+                                 label_visibility="collapsed") or "전체 종목"
+    size_opt = st.segmented_control("시가총액", ["대형주만", "대형+중형", "전체"], default="대형주만",
+                                    label_visibility="collapsed") or "대형주만"
+    st.caption("대형주 = 코스피·코스닥 각 시가총액 상위 100, 중형주 = 그다음 200 (거래소 분류)")
     default = WATCH_FILE.read_text(encoding="utf-8") if WATCH_FILE.exists() else "삼성E&A\n삼성전자\nSK하이닉스"
-    with st.expander("관심 종목 편집", expanded=False):
+    with st.expander("관심 종목 편집 · 필터", expanded=False):
         codes_txt = st.text_area("종목명 또는 6자리 코드 (한 줄에 하나)", default, height=110)
-        use_rank = st.toggle("거래량 상위 30종목도 같이 보기", value=ds.kis_ready(), disabled=not ds.kis_ready())
         only_high = st.toggle(f"신고가 {sg.NEAR_HIGH_PCT:.0f}% 안쪽만", value=False)
+    if scope == "전체 종목":
+        st.caption(f"상장 개별 종목 {len(UNI):,}개를 다 봐요. 처음엔 2~4분 걸리고, 1시간 동안은 결과를 재사용해요.")
     if st.button("스캔 시작", type="primary"):
-        try:
-            WATCH_FILE.write_text(codes_txt, encoding="utf-8")
-        except Exception:
-            pass
-        lines = [c.strip() for c in codes_txt.splitlines() if c.strip()]
-        codes = [c for c in map(to_code, lines) if c]
-        miss = [x for x in lines if not to_code(x)]
-        if miss:
-            st.warning("이 이름은 못 찾았어요. 6자리 종목코드로 넣어주세요: " + ", ".join(miss))
         names = dict(NAMES)
-        etf = [c for c in codes if universe.is_etf(names.get(c, ""))]
-        codes = [c for c in codes if c not in etf]
-        if etf:
-            st.info("ETF는 신호에서 빼요: " + ", ".join(names.get(c, c) for c in etf))
-        if use_rank and ds.kis_ready():
+        if scope == "관심 종목":
+            try:
+                WATCH_FILE.write_text(codes_txt, encoding="utf-8")
+            except Exception:
+                pass
+            lines = [c.strip() for c in codes_txt.splitlines() if c.strip()]
+            codes = [c for c in map(to_code, lines) if c]
+            miss = [x for x in lines if not to_code(x)]
+            if miss:
+                st.warning("이 이름은 못 찾았어요. 6자리 종목코드로 넣어주세요: " + ", ".join(miss))
+        elif scope == "거래량 상위":
             try:
                 rk = get_rank()
                 names.update(zip(rk.code, rk.name))
-                codes += [c for c in rk.code if c not in codes]
+                codes = list(rk.code)
             except Exception as e:
-                st.warning(f"거래량 순위를 못 받았어요: {e}")
-        res, bar = [], st.progress(0.0)
-        for n, code in enumerate(codes):
-            bar.progress((n + 1) / len(codes), text=f"{names.get(code, code)} 분석 중")
-            try:
-                res.append((code, sg.analyze(get_daily(code), MODEL)))
-            except Exception:
-                continue
+                st.warning(f"거래량 순위를 못 받았어요 (한투 키 필요): {e}")
+                codes = []
+        else:
+            codes = list(UNI.code)
+        etf = [c for c in codes if universe.is_etf(names.get(c, ""))]
+        codes = [c for c in codes if c not in etf]
+        if etf and scope == "관심 종목":
+            st.info("ETF는 신호에서 빼요: " + ", ".join(names.get(c, c) for c in etf[:10]))
+        if size_opt != "전체" and SIZE:
+            ok = {"대형"} if size_opt == "대형주만" else {"대형", "중형"}
+            before = len(codes)
+            codes = [c for c in codes if SIZE.get(c) in ok or scope == "관심 종목" and c not in SIZE]
+            if scope != "관심 종목" and before != len(codes):
+                st.caption(f"{size_opt} 기준으로 {before:,}종목 → {len(codes):,}종목")
+        elif size_opt != "전체":
+            st.caption("시가총액 분류를 못 받아와서 전체로 봐요.")
+        bar = st.progress(0.0, text="일봉 데이터 받는 중…")
+        data = scan_data(tuple(codes), lambda f, t: bar.progress(f, text=t))
+        res = []
+        for code in codes:
+            if code in data:
+                try:
+                    res.append((code, sg.analyze(data[code], MODEL)))
+                except Exception:
+                    pass
         bar.empty()
+        failed = len(codes) - len(res)
         if only_high:
             res = [r for r in res if r[1]["near_high"]]
         order = {"바닥 매수 신호": 0, "매도 신호": 1, "관찰": 2, "주의": 3}
         res.sort(key=lambda r: (order.get(r[1]["verdict"], 9), r[1]["gap_to_high_pct"]))
         nb = sum(r[1]["verdict"] == "바닥 매수 신호" for r in res)
         ns = sum(r[1]["verdict"] == "매도 신호" for r in res)
-        html(ui.kpi([("분석 종목", str(len(res))), ("바닥 매수", str(nb)), ("매도", str(ns))]))
-        html("".join(ui.signal_card(c, names.get(c, ""), theme_of(c), a) for c, a in res)
-             or ui.empty("조건에 맞는 종목이 없어요."))
+        html(ui.kpi([("분석 종목", f"{len(res):,}"), ("바닥 매수", str(nb)), ("매도", str(ns))]))
+        if failed:
+            st.caption(f"{failed:,}종목은 데이터가 부족해서 뺐어요 (신규 상장·거래정지 등).")
+        # 전체 스캔은 신호 뜬 종목만 카드로, 관심종목은 전부
+        show = res if scope == "관심 종목" else [r for r in res if r[1]["verdict"] in ("바닥 매수 신호", "매도 신호")]
+        show = show[:40]
+        cards = []
+        for i, (c, a) in enumerate(show):
+            about, nw = (get_about(c), get_news(names.get(c, c))) if i < 15 else ("", [])
+            cap = ""
+            if ds.kis_ready() and i < 15:
+                q = get_price(c)
+                if q and q.get("cap_eok"):
+                    cap = f"시총 {q['cap_eok'] / 10000:.1f}조" if q["cap_eok"] >= 10000 else f"시총 {q['cap_eok']:,.0f}억"
+            elif SIZE.get(c):
+                cap = SIZE[c] + "주"
+            cards.append(ui.signal_card(c, names.get(c, ""), theme_of(c), a, about, nw, sg.reason(a, MODEL), cap))
+        html("".join(cards) or ui.empty("오늘은 신호가 뜬 종목이 없어요."))
         st.caption("신호는 참고용이에요. 매수하면 손절 기준을 꼭 같이 지켜주세요.")
 
     html("<div class='r-h'>신호 학습</div>")
@@ -219,14 +316,16 @@ with tab_scan:
                    f"매도 신호 뒤 10일 평균 {sr.get('avg', 0):+.2f}%.")
         html(ui.edge_bars("어떤 조건일 때 올랐나 (매수 조건)", [(sg.BUY[k], v["edge"], v["win"], v["n"]) for k, v in MODEL["buy"].items()]))
         html(ui.edge_bars("어떤 조건일 때 떨어졌나 (매도 조건)", [(sg.SELL[k], v["edge"], v["win"], v["n"]) for k, v in MODEL["sell"].items()]))
-    scope = st.segmented_control("학습 범위", ["전체 종목", "500종목 표본"], default="전체 종목",
-                                 label_visibility="collapsed") or "전체 종목"
+    tscope = st.segmented_control("학습 범위", ["대형+중형", "전체 종목", "500종목 표본"], default="대형+중형",
+                                  label_visibility="collapsed") or "대형+중형"
     if st.button("신호 학습 시작" if not MODEL else "다시 학습하기"):
         if not len(UNI):
             st.error("전체 종목 목록을 못 받아왔어요. 잠시 뒤 다시 해주세요.")
         else:
             items = list(zip(UNI.code, UNI.market))
-            if scope != "전체 종목":
+            if tscope == "대형+중형" and SIZE:
+                items = [(c, m) for c, m in items if SIZE.get(c) in ("대형", "중형")]
+            elif tscope == "500종목 표본":
                 items = UNI.sample(min(500, len(UNI)), random_state=1)[["code", "market"]].values.tolist()
             frames, bar, step = [], st.progress(0.0), 150
             for i in range(0, len(items), step):
@@ -286,6 +385,9 @@ with tab_lead:
                 html(ui.kpi([("주도 섹터", f"{len(lead)}개"),
                              ("주도주", f"{sum(len(v) for v in lead.values())}종목"),
                              ("+5% 종목", f"{len(up)}개")]))
+                for g, v in order:
+                    for r in v[:6]:
+                        r["news"] = get_news(r["name"])
                 if order:
                     html("".join(ui.sector_block(g, sorted(v, key=lambda x: -x["chg_pct"]), totals.get(g))
                                  for g, v in order))
@@ -302,15 +404,24 @@ with tab_lead:
 with tab_cal:
     html("<div class='r-h'>증시 달력</div>")
     st.caption("한국시간 기준 · 미국 지표는 보통 밤 22:30, FOMC는 새벽 04:00")
+    months = sorted({e[0][:7] for e in mc.EVENTS if e[0][:7] >= date.today().isoformat()[:7]})
+    ym = st.segmented_control("월", months, default=months[0] if months else None,
+                              format_func=lambda m: f"{int(m[:4]) % 100}년 {int(m[5:])}월", label_visibility="collapsed")
     flt = st.segmented_control("보기", ["전체", "미국", "한국", "중요만"], default="전체", label_visibility="collapsed")
-    evs = [e for e in mc.EVENTS if e[0] >= date.today().isoformat()]
+    evs = list(mc.EVENTS)
     if flt == "미국":
         evs = [e for e in evs if e[2] == "US"]
     elif flt == "한국":
         evs = [e for e in evs if e[2] == "KR"]
     elif flt == "중요만":
         evs = [e for e in evs if e[5] >= 3]
-    html("".join(ui.event(d, t, c, title, imp, note) for d, t, c, title, kind, imp, note in evs))
+    if ym:
+        y, m = int(ym[:4]), int(ym[5:])
+        html(ui.month_grid(y, m, evs))
+        st.caption("노란색 = 중요 일정 · 파랑 = 미국 · 분홍 = 한국")
+        month_evs = [e for e in evs if e[0].startswith(ym) and e[0] >= date.today().isoformat()]
+        html("".join(ui.event(d, t, c, title, imp, note) for d, t, c, title, kind, imp, note in month_evs)
+             or ui.empty("이번 달 남은 일정이 없어요."))
 
     html("<div class='r-h'>지표 나오면 해석해 보기</div>")
     opts = [e for e in mc.EVENTS if e[0] >= date.today().isoformat() and e[4] in mc.INTERP]

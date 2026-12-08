@@ -206,3 +206,39 @@ def history(df: pd.DataFrame, model: dict | None = None) -> pd.DataFrame:
     d["buy_signal"] = [", ".join(BUY[k] for k in BUY if row[k]) if b else "" for (_, row), b in zip(d.iterrows(), buy_v)]
     d["sell_signal"] = [", ".join(SELL[k] for k in SELL if row[k]) if s else "" for (_, row), s in zip(d.iterrows(), sell_v)]
     return d
+
+
+WHY = {
+    "b_vol_dry": "빠질 때 거래량이 줄어 파는 힘이 약해짐",
+    "b_ma20": "20일선 근처에서 더 안 빠지고 버팀",
+    "b_higher_low": "저점이 점점 높아지는 중",
+    "b_vol_bull": "오늘 거래량이 평소보다 크게 늘며 양봉",
+    "b_rsi": "RSI가 40대에서 다시 반등",
+    "b_gc": "20일선이 60일선을 뚫음(골든크로스)",
+    "b_near_high": "52주 신고가가 코앞이라 위에 물량이 적음",
+    "s_ma20_break": "종가가 20일선 아래로 이탈",
+    "s_top_bear": "고점 근처에서 거래량 실린 음봉",
+    "s_rsi_hot": "RSI가 과열(70)을 찍고 꺾임",
+    "s_low_break": "최근 10일 저점을 깨고 하락",
+    "s_dead": "5일선이 20일선 아래로 꺾임",
+}
+
+
+def reason(a: dict, model: dict | None) -> str:
+    """신호 이유를 한두 문장으로."""
+    keys_b = [k for k, v in BUY.items() if v in a["buy"]]
+    keys_s = [k for k, v in SELL.items() if v in a["sell"]]
+    if a["verdict"] == "바닥 매수 신호":
+        keys, res, tail = keys_b, (model or {}).get("buy_result", {}), "바닥 매수 신호예요."
+    elif a["verdict"] == "매도 신호":
+        keys, res, tail = keys_s, (model or {}).get("sell_result", {}), "매도·손절을 고려할 때예요."
+    else:
+        return ""
+    if model:   # 학습에서 효과가 컸던 조건부터
+        side = model["buy"] if a["verdict"] == "바닥 매수 신호" else model["sell"]
+        keys = sorted(keys, key=lambda k: -side.get(k, {}).get("w", 0))
+    parts = [WHY[k] for k in keys[:3]]
+    txt = (" · ".join(parts) + " → " if parts else "") + tail
+    if res:
+        txt += f" 과거 같은 신호 {res.get('n', 0):,}번 뒤 10일 평균 {res.get('avg', 0):+.1f}%, 오른 확률 {res.get('win', 0):.0f}%였어요."
+    return txt
