@@ -355,6 +355,12 @@ with tab_scan:
                         if a["verdict"] == "바닥 매수 신호" else f"\n악재 확인: '{nw[0]['title']}'")
             elif why:
                 why += "\n재료: 최근 3일 안에 이유가 담긴 기사는 없어요. 차트·수급 신호 위주예요."
+            if a["verdict"] == "매도 신호":
+                g0, b0 = ds.catalyst_tags([x["title"] for x in nw] + [x["title"] for x in (get_research(c) if i < 15 else [])])
+                if g0 and not b0:
+                    why += ("\n주의: 리포트·뉴스는 호재(" + ", ".join(g0[:3]) + ")인데 차트는 매도 신호예요. "
+                            "회사가 나빠졌다는 뜻이 아니라 '단기로 너무 올라서 차익실현 물량이 나오는 구간'이라는 의미예요. "
+                            "전부 팔기보다 일부 익절하고 손절선을 지키는 식으로 보세요.")
             cards.append(ui.signal_card(c, names.get(c, ""), label, a, about, nw, why, cap,
                                         rp, good, bad, ai))
         if not cards:
@@ -366,14 +372,17 @@ with tab_scan:
         st.caption("신호는 참고용이에요. 매수하면 손절 기준을 꼭 같이 지켜주세요.")
 
     html("<div class='r-h'>신호 학습</div>")
-    st.caption("상장된 개별 종목 전체의 최근 2년 일봉을 돌려서, 각 조건이 떴을 때 10일 뒤 실제로 올랐는지·떨어졌는지를 "
+    st.caption("상장된 개별 종목 전체의 최근 2년 일봉을 돌려서, 각 조건이 떴을 때 사서 매도 조건이 처음 뜰 때 팔았다면 수익이 났는지를 "
                "확인해요. 결과대로 조건마다 가중치를 주고, 과거 성과가 가장 좋았던 기준선을 신호 기준으로 써요.")
     if MODEL:
         b, br, sr = MODEL["base"], MODEL.get("buy_result", {}), MODEL.get("sell_result", {})
         html(ui.kpi([("학습 종목", f"{MODEL['stocks']:,}"), ("매수 신호 승률", f"{br.get('win', 0):.0f}%"),
-                     ("10일 평균", f"{br.get('avg', 0):+.1f}%")]))
-        st.caption(f"비교 기준: 아무 날이나 샀을 때 10일 뒤 평균 {b['avg']:+.2f}%, 오른 확률 {b['win']:.0f}%. "
-                   f"매도 신호 뒤 10일 평균 {sr.get('avg', 0):+.2f}%.")
+                     ("거래당 평균", f"{br.get('avg', 0):+.1f}%")]))
+        if MODEL.get("metric") == "exit":
+            st.caption(f"비교 기준: 아무 날이나 사서 매도 조건까지 들고 있었으면 평균 {b['avg']:+.2f}%, 수익 확률 {b['win']:.0f}%. "
+                       f"매수 신호는 평균 {br.get('days', 0):.0f}일 보유했어요.")
+        else:
+            st.caption("예전 방식(10일 뒤 수익)으로 학습된 결과예요. '다시 학습하기'를 누르면 매도 신호까지 보유 기준으로 바뀌어요.")
         html(ui.edge_bars("어떤 조건일 때 올랐나 (매수 조건)", [(sg.BUY[k], v["edge"], v["win"], v["n"]) for k, v in MODEL["buy"].items()]))
         html(ui.edge_bars("어떤 조건일 때 떨어졌나 (매도 조건)", [(sg.SELL[k], v["edge"], v["win"], v["n"]) for k, v in MODEL["sell"].items()]))
     tscope = st.segmented_control("학습 범위", ["대형+중형", "전체 종목", "500종목 표본"], default="대형+중형",
@@ -512,60 +521,101 @@ with tab_look:
     html("<div class='r-h'>종목별 보기</div>")
     st.caption("빨간 ▲ 바닥 매수, 파란 ▼ 매도 신호. 점을 누르면 그날 종가와 근거가 보이고, 아래에 신호마다 이유와 그때 뉴스가 나와요.")
     q = st.text_input("종목명 또는 6자리 코드", "삼성E&A")
+    rng = st.segmented_control("기간", ["1주", "2주", "1개월", "3개월", "6개월", "1년"], default="3개월",
+                               label_visibility="collapsed") or "3개월"
+    itv = st.segmented_control("봉", ["일봉", "주봉", "월봉"], default="일봉", label_visibility="collapsed") or "일봉"
     code = to_code(q) if q else None
     if q and not code:
         st.warning("이 이름은 못 찾았어요. 6자리 종목코드로 넣어주세요. (네이버 증권에서 종목 검색하면 이름 옆에 나와요)")
     if code:
         try:
-            h = sg.history(get_daily(code), MODEL).tail(250)
-            base = alt.Chart(h).encode(x=alt.X("date:T", title=None, axis=alt.Axis(format="%m/%d", labelColor="#8b95a7", grid=False)))
-            y = alt.Y("close:Q", scale=alt.Scale(zero=False), title=None, axis=alt.Axis(labelColor="#8b95a7", gridColor="#24314f"))
-            price = base.mark_area(line={"color": "#eef2f8", "strokeWidth": 1.6}, color=alt.Gradient(
-                gradient="linear", stops=[alt.GradientStop(color="#eef2f8", offset=1), alt.GradientStop(color="#0b1220", offset=0)],
-                x1=1, x2=1, y1=1, y2=0), opacity=0.25).encode(y=y)
-            ma = base.mark_line(color="#ffc24b", strokeDash=[4, 3], strokeWidth=1.2).encode(y="ma20:Q")
-            b = base.transform_filter("datum.buy_signal != ''").mark_point(shape="triangle-up", size=150, filled=True,
-                color=ui.UP, opacity=1).encode(y="low:Q", tooltip=[alt.Tooltip("date:T", title="날짜"),
-                alt.Tooltip("close", format=",.0f", title="종가(원)"), alt.Tooltip("buy_signal", title="근거"),
-                alt.Tooltip("ret10", format="+.1f", title="10일 뒤 %")])
-            s = base.transform_filter("datum.sell_signal != ''").mark_point(shape="triangle-down", size=150, filled=True,
-                color=ui.DOWN, opacity=1).encode(y="high:Q", tooltip=[alt.Tooltip("date:T", title="날짜"),
-                alt.Tooltip("close", format=",.0f", title="종가(원)"), alt.Tooltip("sell_signal", title="근거")])
-            st.altair_chart((price + ma + b + s).properties(height=320, background="transparent")
-                            .configure_view(strokeWidth=0), use_container_width=True)
-            bs = h[(h.buy_signal != "") & h.ret10.notna()]
-            if len(bs):
-                # 매수 신호에 사서 → 다음 매도 신호(없으면 오늘)에 팔았다면
-                hh = h.reset_index(drop=True)
-                trades, i = [], 0
-                while i < len(hh):
-                    if hh.buy_signal.iloc[i]:
-                        j = next((k for k in range(i + 1, len(hh)) if hh.sell_signal.iloc[k]), len(hh) - 1)
-                        trades.append((hh.close.iloc[j] / hh.close.iloc[i] - 1) * 100)
-                        i = j + 1
-                    else:
-                        i += 1
-                html(ui.kpi([("바닥 신호", f"{len(bs)}번"), ("10일 뒤 평균", f"{bs.ret10.mean():+.1f}%"),
-                             ("매도 신호까지 보유", f"{sum(trades) / len(trades):+.1f}%" if trades else "-")]))
-                st.caption("10일 뒤 평균 = 신호 뜬 날 사서 딱 10거래일 뒤 판 경우. "
-                           "매도 신호까지 보유 = ▲에 사서 다음 ▼(없으면 오늘)에 판 경우의 평균이에요.")
+            full = sg.history(get_daily(code), MODEL)
+            days = {"1주": 7, "2주": 14, "1개월": 31, "3개월": 92, "6개월": 183, "1년": 366}[rng]
+            if itv == "월봉" and days < 183:
+                days = 366
+                st.caption("월봉은 기간이 짧으면 봉이 몇 개 안 나와서 1년으로 보여줘요.")
+            elif itv == "주봉" and days < 92:
+                days = 183
+                st.caption("주봉은 기간이 짧으면 봉이 몇 개 안 나와서 6개월로 보여줘요.")
+            start = full["date"].max() - pd.Timedelta(days=days)
+            h = full[full["date"] >= start].reset_index(drop=True)
+            # 봉 만들기 (주봉·월봉은 일봉을 묶음). 신호는 일봉 기준 날짜에 그대로 표시
+            if itv == "일봉":
+                bars = h[["date", "open", "high", "low", "close"]].copy()
             else:
-                html(ui.empty("최근 1년 안에 바닥 매수 신호가 없었어요."))
+                rule = "W-FRI" if itv == "주봉" else "ME"
+                bars = (h.set_index("date")[["open", "high", "low", "close"]]
+                        .resample(rule).agg({"open": "first", "high": "max", "low": "min", "close": "last"})
+                        .dropna().reset_index())
+            bars["up"] = bars["close"] >= bars["open"]
+            xax = alt.X("date:T", title=None, axis=alt.Axis(format="%m/%d", labelColor="#8b95a7", grid=False))
+            yax = alt.Y("low:Q", scale=alt.Scale(zero=False), title=None, axis=alt.Axis(labelColor="#8b95a7", gridColor="#24314f"))
+            colr = alt.condition("datum.up", alt.value(ui.UP), alt.value(ui.DOWN))
+            cb = alt.Chart(bars).encode(x=xax)
+            wick = cb.mark_rule().encode(y=yax, y2="high:Q", color=colr)
+            body = cb.mark_bar(size=max(2, min(14, int(600 / max(len(bars), 1)) - 2))).encode(
+                y="open:Q", y2="close:Q", color=colr,
+                tooltip=[alt.Tooltip("date:T", title="날짜"), alt.Tooltip("open", format=",.0f", title="시가"),
+                         alt.Tooltip("high", format=",.0f", title="고가"), alt.Tooltip("low", format=",.0f", title="저가"),
+                         alt.Tooltip("close", format=",.0f", title="종가")])
+            layers = [wick, body]
+            if itv == "일봉":
+                layers.append(alt.Chart(h).mark_line(color="#ffc24b", strokeDash=[4, 3], strokeWidth=1.2)
+                              .encode(x=xax, y="ma20:Q"))
+            sig_b = h[h.buy_signal != ""]
+            sig_s = h[h.sell_signal != ""]
+            if len(sig_b):
+                layers.append(alt.Chart(sig_b).mark_point(shape="triangle-up", size=170, filled=True, color="#ffd1d3",
+                              stroke=ui.UP, strokeWidth=2, opacity=1).encode(
+                    x=xax, y=alt.Y("low:Q"), tooltip=[alt.Tooltip("date:T", title="날짜"),
+                    alt.Tooltip("close", format=",.0f", title="그날 종가(원)"), alt.Tooltip("buy_signal", title="매수 근거")]))
+            if len(sig_s):
+                layers.append(alt.Chart(sig_s).mark_point(shape="triangle-down", size=170, filled=True, color="#cfe0ff",
+                              stroke=ui.DOWN, strokeWidth=2, opacity=1).encode(
+                    x=xax, y=alt.Y("high:Q"), tooltip=[alt.Tooltip("date:T", title="날짜"),
+                    alt.Tooltip("close", format=",.0f", title="그날 종가(원)"), alt.Tooltip("sell_signal", title="매도 근거")]))
+            st.altair_chart(alt.layer(*layers).properties(height=320, background="transparent")
+                            .configure_view(strokeWidth=0), use_container_width=True)
+
+            # 매수 신호에 사서 → 다음 매도 신호(없으면 오늘)에 팔았다면 (전체 데이터 기준으로 계산, 표시 기간 안의 매수만)
+            ff = full.reset_index(drop=True)
+            trades = []
+            i = 0
+            while i < len(ff):
+                if ff.buy_signal.iloc[i]:
+                    j = next((k for k in range(i + 1, len(ff)) if ff.sell_signal.iloc[k]), None)
+                    jj = j if j is not None else len(ff) - 1
+                    if ff.date.iloc[i] >= start:
+                        trades.append({"buy_i": i, "sell_i": j, "ret": (ff.close.iloc[jj] / ff.close.iloc[i] - 1) * 100,
+                                       "days": jj - i, "open": j is None})
+                    i = jj + 1
+                else:
+                    i += 1
+            if trades:
+                avg = sum(t["ret"] for t in trades) / len(trades)
+                win = sum(t["ret"] > 0 for t in trades)
+                html(ui.kpi([("매수→매도 거래", f"{len(trades)}번"), ("평균 수익", f"{avg:+.1f}%"),
+                             ("수익 난 거래", f"{win}/{len(trades)}")]))
+                st.caption("▲ 매수 신호 날 종가에 사서 → 다음 ▼ 매도 신호 날 종가에 판 경우예요. "
+                           "아직 매도 신호가 안 떴으면 오늘 종가로 계산해요.")
+            else:
+                html(ui.empty(f"최근 {rng} 동안 바닥 매수 신호가 없었어요. 기간을 늘려보세요."))
             # 신호마다: 날짜·그날 종가·자세한 이유·결과·그때 뉴스 (최근 8개)
-            hh = h.reset_index(drop=True)
-            sig = hh[(hh.buy_signal != "") | (hh.sell_signal != "")]
+            sig = ff[(ff.date >= start) & ((ff.buy_signal != "") | (ff.sell_signal != ""))]
             if len(sig):
                 html("<div class='r-h'>신호별 이유</div>")
                 nm = NAMES.get(code, code)
                 for idx, r in list(sig.iterrows())[::-1][:8]:
                     is_buy = bool(r.buy_signal)
-                    upto = None
+                    upto, held, still = None, None, False
                     if is_buy:
-                        j = next((k for k in range(idx + 1, len(hh)) if hh.sell_signal.iloc[k]), None)
-                        if j is not None:
-                            upto = (hh.close.iloc[j] / r.close - 1) * 100
+                        j = next((k for k in range(idx + 1, len(ff)) if ff.sell_signal.iloc[k]), None)
+                        jj = j if j is not None else len(ff) - 1
+                        upto, held, still = (ff.close.iloc[jj] / r.close - 1) * 100, jj - idx, j is None
                     day = r.date.strftime("%Y-%m-%d")
+                    nws = get_news_on(nm, day)
+                    good, bad = ds.catalyst_tags([x["title"] for x in nws])
                     html(ui.past_signal("buy" if is_buy else "sell", day, r.close, r.detail,
-                                        r.ret10 if is_buy else None, upto, get_news_on(nm, day)))
+                                        upto, held, still, nws, good if not is_buy else []))
         except Exception as e:
             st.error(f"데이터를 못 받았어요: {e}")

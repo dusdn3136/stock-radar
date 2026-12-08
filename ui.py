@@ -273,7 +273,7 @@ def empty(msg: str) -> str:
 
 
 def edge_bars(title: str, rows: list[tuple[str, float, float, int]]) -> str:
-    """조건별로 '아무 날이나 샀을 때'보다 10일 뒤 수익률이 몇 %p 좋았는지(빨강)/나빴는지(파랑)."""
+    """조건별로 '아무 날이나 샀을 때'보다 매도 조건까지 보유 수익이 몇 %p 좋았는지(빨강)/나빴는지(파랑)."""
     mx = max([abs(e) for _, e, _, _ in rows] + [1e-9])
     body = ""
     for name, e, win, n in sorted(rows, key=lambda r: -r[1]):
@@ -341,20 +341,23 @@ def month_grid(year: int, month: int, events: list) -> str:
     return f"<div class='cal'>{head}{cells}</div>"
 
 
-def past_signal(kind: str, d: str, close: float, detail: str, r10: float | None, upto: float | None, news: list | None) -> str:
+def past_signal(kind: str, d: str, close: float, detail: str, upto: float | None, held: int | None,
+                still: bool, news: list | None, good: list | None = None) -> str:
     """종목별 보기: 과거 신호 하나 (날짜·그날 종가·이유·결과·그때 뉴스)."""
     buy = kind == "buy"
     c = UP if buy else DOWN
     lab = "바닥 매수" if buy else "매도"
     res = ""
-    if r10 is not None and r10 == r10:
-        res += f"<span class='chip' style='color:{col(r10)}'>10일 뒤 {r10:+.1f}%</span>"
     if upto is not None:
-        res += f"<span class='chip' style='color:{col(upto)}'>다음 매도 신호까지 {upto:+.1f}%</span>"
+        txt = f"오늘까지 보유 중 {upto:+.1f}% ({held}일째)" if still else f"다음 매도 신호에 팔았으면 {upto:+.1f}% ({held}일 보유)"
+        res = f"<span class='chip' style='color:{col(upto)}'>{txt}</span>"
     lines = "".join(f"<div>• {esc(x)}</div>" for x in detail.split(" / ") if x)
-    nw = (f"<div class='ab' style='margin-top:8px'><em>{'이 때문에 올랐을 가능성' if buy else '이 때문에 내렸을 가능성'}</em>"
+    if not buy and good:
+        lines += (f"<div style='margin-top:6px;color:#ffd38a'>• 그때 뉴스는 호재({esc(', '.join(good[:3]))})였어요. "
+                  f"악재가 아니라 단기 과열로 차익실현이 나온 구간이에요.</div>")
+    nw = (f"<div class='ab' style='margin-top:8px'><em>{'이 때문에 올랐을 가능성' if buy else '그때 뉴스'}</em>"
           f"{news_html(news)}</div>") if news else \
          "<div class='ab' style='margin-top:8px'><em>그때 뉴스</em>이유가 담긴 기사를 못 찾았어요. 차트·수급만으로 움직였을 수 있어요.</div>"
     return (f"<div class='r-card' style='border-left:4px solid {c}'><div class='hd'><div><span class='nm'>{esc(d)}</span>"
-            f"<span class='cd'>종가 {close:,.0f}원</span></div><span class='v {'v-buy' if buy else 'v-sell'}'>{lab}</span></div>"
-            f"<div class='why2'>{lines}</div><div class='chips'>{res}</div>{nw}</div>")
+            f"<span class='cd'>그날 종가 {close:,.0f}원</span></div><span class='v {'v-buy' if buy else 'v-sell'}'>{lab}</span></div>"
+            f"<div class='why2'>{lines}</div>{f'<div class=chips>{res}</div>' if res else ''}{nw}</div>")

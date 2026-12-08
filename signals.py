@@ -2,7 +2,7 @@
 
 입력: date, open, high, low, close, volume (오래된 날짜 → 최근 순)
 - 학습 전: 규칙 기반 (매수 조건 3개↑, 매도 2개↑)
-- 학습 후: 각 조건이 과거에 실제로 '10일 뒤 수익률'을 얼마나 올렸는지/내렸는지로 가중치를 매기고,
+- 학습 후: 각 조건이 떴을 때 사서 '매도 조건이 처음 뜰 때 팔았다면' 수익이 어땠는지로 가중치를 매기고,
   과거 성과가 가장 좋았던 점수 기준선을 넘을 때만 신호
 신호는 참고용입니다. 손절 기준을 꼭 같이 쓰세요.
 """
@@ -19,7 +19,7 @@ NEAR_HIGH_PCT = 5.0
 VOL_SPIKE = 1.5
 BUY_MIN_RULES = 3
 SELL_MIN_RULES = 2
-HOLD = 10                      # 며칠 뒤 수익률로 평가할지
+MAX_HOLD = 60                  # 매도 조건이 안 뜨면 최대 며칠까지 들고 있다고 볼지
 MODEL_FILE = Path(__file__).parent / "calibration.json"
 
 BUY = {
@@ -79,7 +79,20 @@ def flags(df: pd.DataFrame) -> pd.DataFrame:
     for k in list(BUY) + list(SELL):
         d[k] = d[k].fillna(False) & d["valid"]
     d["ret5"] = (c.shift(-5) / c - 1) * 100
-    d["ret10"] = (c.shift(-HOLD) / c - 1) * 100
+    # 오늘 사서 → 다음에 매도 조건(하나라도)이 처음 뜨는 날 종가에 판다면 (최대 60거래일)
+    n = len(d)
+    ar = np.arange(n, dtype=float)
+    sell_any = d[list(SELL)].any(axis=1).to_numpy()
+    nxt = pd.Series(np.where(sell_any, ar, np.nan)).shift(-1).bfill().to_numpy()
+    exit_i = np.fmin(nxt, ar + MAX_HOLD)
+    exit_i = np.where(np.isnan(nxt) & (ar + MAX_HOLD > n - 1), np.nan, np.where(np.isnan(nxt), ar + MAX_HOLD, exit_i))
+    exit_i = np.where(exit_i > n - 1, np.nan, exit_i)
+    cv = c.to_numpy()
+    ok = ~np.isnan(exit_i)
+    ret = np.full(n, np.nan)
+    ret[ok] = (cv[exit_i[ok].astype(int)] / cv[ok] - 1) * 100
+    d["ret_exit"] = ret
+    d["hold_days"] = np.where(ok, exit_i - ar, np.nan)
     return d
 
 
@@ -107,22 +120,23 @@ def verdicts(d: pd.DataFrame, model: dict | None) -> tuple[pd.Series, pd.Series]
 
 
 def calibrate(frames: list[pd.DataFrame], min_n: int = 300) -> dict:
-    """여러 종목의 과거 데이터를 모아 조건별로 '10일 뒤 수익률'을 비교해 가중치와 기준선을 정함."""
+    """여러 종목의 과거 데이터를 모아 조건별로 '매도 조건 뜰 때까지 들고 있었을 때 수익'을 비교해 가중치와 기준선을 정함."""
     parts = []
     for df in frames:
         if len(df) < 120:
             continue
         f = flags(df)
-        f = f[f["valid"] & f["ret10"].notna()]
+        f = f[f["valid"] & f["ret_exit"].notna()]
         # 극단값(감자·병합 등 데이터 오류) 제외
-        f = f[f["ret10"].between(-60, 150)]
-        parts.append(f[list(BUY) + list(SELL) + ["ret10"]])
+        f = f[f["ret_exit"].between(-60, 150)]
+        parts.append(f[list(BUY) + list(SELL) + ["ret_exit", "hold_days"]])
     allf = pd.concat(parts, ignore_index=True)
-    base_avg, base_win = allf["ret10"].mean(), (allf["ret10"] > 0).mean() * 100
+    base_avg, base_win = allf["ret_exit"].mean(), (allf["ret_exit"] > 0).mean() * 100
 
     def stat(mask):
-        x = allf.loc[mask, "ret10"]
+        x = allf.loc[mask, "ret_exit"]
         return {"n": int(len(x)), "avg": round(float(x.mean()), 3) if len(x) else 0.0,
+                "days": round(float(allf.loc[mask, "hold_days"].mean()), 1) if len(x) else 0.0,
                 "win": round(float((x > 0).mean() * 100), 1) if len(x) else 0.0}
 
     buy, sell = {}, {}
@@ -152,8 +166,9 @@ def calibrate(frames: list[pd.DataFrame], min_n: int = 300) -> dict:
             m = sc >= t
             if m.sum() < min_n or m.sum() > len(allf) * 0.05:   # 너무 자주 뜨는 신호는 제외 (상위 5% 날만)
                 continue
-            x = allf.loc[m, "ret10"]
-            rows.append({"t": float(t), "n": int(m.sum()), "avg": float(x.mean()), "win": float((x > 0).mean() * 100)})
+            x = allf.loc[m, "ret_exit"]
+            rows.append({"t": float(t), "n": int(m.sum()), "avg": float(x.mean()), "win": float((x > 0).mean() * 100),
+                         "days": float(allf.loc[m, "hold_days"].mean())})
         if not rows:
             return float(grid[-1]), {}
         r = max(rows, key=lambda r: sign * r["avg"])
@@ -164,7 +179,7 @@ def calibrate(frames: list[pd.DataFrame], min_n: int = 300) -> dict:
     model.update({
         "buy_threshold": bt, "sell_threshold": st, "buy_result": bres, "sell_result": sres,
         "base": {"avg": round(float(base_avg), 3), "win": round(float(base_win), 1), "n": int(len(allf))},
-        "stocks": len(parts), "hold_days": HOLD, "trained_at": datetime.now().strftime("%Y-%m-%d %H:%M"),
+        "stocks": len(parts), "metric": "exit", "trained_at": datetime.now().strftime("%Y-%m-%d %H:%M"),
     })
     return model
 
@@ -286,5 +301,9 @@ def reason(a: dict, model: dict | None) -> str:
     lines = [dm.get(k, WHY[k]) for k in keys]
     txt = "\n".join(f"• {x}" for x in lines[:4]) + f"\n→ {tail}"
     if res:
-        txt += f" 과거 같은 신호 {res.get('n', 0):,}번 뒤 10일 평균 {res.get('avg', 0):+.1f}%, 오른 확률 {res.get('win', 0):.0f}%였어요."
+        if model.get("metric") == "exit":
+            txt += (f" 과거 같은 신호 {res.get('n', 0):,}번: 사서 매도 신호까지 평균 {res.get('days', 0):.0f}일 보유, "
+                    f"평균 {res.get('avg', 0):+.1f}%, 수익 난 확률 {res.get('win', 0):.0f}%.")
+        else:
+            txt += " (학습을 다시 돌리면 '매도 신호까지 보유' 기준 성과가 나와요.)"
     return txt
