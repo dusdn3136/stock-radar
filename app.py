@@ -304,7 +304,10 @@ with tab_scan:
                     cap = f"시총 {q['cap_eok'] / 10000:.1f}조" if q["cap_eok"] >= 10000 else f"시총 {q['cap_eok']:,.0f}억"
             elif SIZE.get(c):
                 cap = SIZE[c] + "주"
-            cards.append(ui.signal_card(c, names.get(c, ""), theme_of(c), a, about, nw, sg.reason(a, MODEL), cap))
+            sec = get_sector(c) if ds.kis_ready() else ""
+            th = theme_of(c)
+            label = " · ".join(x for x in (sec, th) if x)   # 예: 건설업 · 플랜트·건설
+            cards.append(ui.signal_card(c, names.get(c, ""), label, a, about, nw, sg.reason(a, MODEL), cap))
         html("".join(cards) or ui.empty("오늘은 신호가 뜬 종목이 없어요."))
         st.caption("신호는 참고용이에요. 매수하면 손절 기준을 꼭 같이 지켜주세요.")
 

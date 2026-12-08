@@ -55,6 +55,7 @@ textarea,input{border-radius:10px!important}
 .chips{margin-top:10px;display:flex;flex-wrap:wrap;gap:6px}
 details.solo summary{cursor:pointer;color:var(--sub);font-size:14px;font-weight:700;margin:14px 0 6px}
 .chip{font-size:12.5px;font-weight:600;padding:4px 9px;border-radius:8px;background:var(--card2);color:var(--ink)}
+.chip.sec{background:#2b2550;color:#cfc4ff}
 .chip.b{background:rgba(255,90,95,.14);color:#ffb0b3}.chip.s{background:rgba(79,140,255,.15);color:#b4ccff}
 .hi{margin-top:12px}
 .hi .lb{display:flex;justify-content:space-between;font-size:12.5px;color:var(--sub);font-weight:600}
@@ -186,7 +187,7 @@ def signal_card(code: str, name: str, theme: str, a: dict, about: str = "", news
     hc = "#ffc24b" if a["near_high"] else "#5b6b8c"
     chips = "".join(f"<span class='chip b'>{esc(x)}</span>" for x in a["buy"]) + \
             "".join(f"<span class='chip s'>{esc(x)}</span>" for x in a["sell"])
-    th = (f"<span class='chip'>{esc(cap)}</span>" if cap else "") + (f"<span class='chip'>{esc(theme)}</span>" if theme else "")
+    th = (f"<span class='chip'>{esc(cap)}</span>" if cap else "") + (f"<span class='chip sec'>섹터 {esc(theme)}</span>" if theme else "")
     return (f"<div class='r-card'><div class='hd'><div><span class='nm'>{esc(name or code)}</span>"
             f"<span class='cd'>{esc(code)}</span></div><span class='v {VCLS.get(v, 'v-none')}'>{esc(v)}</span></div>"
             f"<div class='chips'>{th}{chips or '<span class=chip>조건 충족 없음</span>'}</div>"
