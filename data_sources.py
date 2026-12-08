@@ -1,0 +1,149 @@
+"""데이터 받아오기.
+
+- 한국투자증권(KIS) Open API: 국내 일봉, 거래량 순위, 업종명, 야간선물(설정 시)
+- 야후 파이낸스(yfinance, 무료): 나스닥 선물(약 10분 지연), 코스피, 환율, KIS 키 없을 때 일봉 대체
+"""
+from __future__ import annotations
+
+import json
+import os
+import time
+from datetime import datetime, timedelta
+from pathlib import Path
+
+import pandas as pd
+import requests
+
+BASE = "https://openapi.koreainvestment.com:9443"
+HERE = Path(__file__).parent
+TOKEN_FILE = HERE / ".kis_token.json"
+
+
+def _env(k: str, default: str = "") -> str:
+    return os.getenv(k, default).strip()
+
+
+def kis_ready() -> bool:
+    return bool(_env("KIS_APP_KEY") and _env("KIS_APP_SECRET"))
+
+
+# ---------------- KIS ----------------
+def _token() -> str:
+    # 토큰은 하루 1회 발급 권장 → 파일에 저장해 재사용
+    if TOKEN_FILE.exists():
+        t = json.loads(TOKEN_FILE.read_text())
+        if t.get("exp", 0) > time.time() + 600:
+            return t["access_token"]
+    r = requests.post(f"{BASE}/oauth2/tokenP", json={
+        "grant_type": "client_credentials",
+        "appkey": _env("KIS_APP_KEY"), "appsecret": _env("KIS_APP_SECRET"),
+    }, timeout=10)
+    r.raise_for_status()
+    j = r.json()
+    TOKEN_FILE.write_text(json.dumps({"access_token": j["access_token"],
+                                      "exp": time.time() + int(j.get("expires_in", 86400))}))
+    return j["access_token"]
+
+
+def _get(path: str, tr_id: str, params: dict) -> dict:
+    h = {"authorization": f"Bearer {_token()}", "appkey": _env("KIS_APP_KEY"),
+         "appsecret": _env("KIS_APP_SECRET"), "tr_id": tr_id, "custtype": "P",
+         "content-type": "application/json; charset=utf-8"}
+    for _ in range(3):
+        r = requests.get(BASE + path, headers=h, params=params, timeout=10)
+        j = r.json()
+        if j.get("rt_cd") == "0":
+            return j
+        if "초당" in j.get("msg1", ""):   # 초당 호출 제한 → 잠깐 쉬고 재시도
+            time.sleep(0.6)
+            continue
+        raise RuntimeError(f"KIS {tr_id}: {j.get('msg1')}")
+    raise RuntimeError(f"KIS {tr_id}: 호출 제한")
+
+
+def kis_daily(code: str, days: int = 400) -> pd.DataFrame:
+    """국내주식 일봉 (한 번에 100개 → 여러 번 이어 받기)."""
+    end = datetime.now()
+    rows = []
+    while len(rows) < days:
+        start = end - timedelta(days=140)
+        j = _get("/uapi/domestic-stock/v1/quotations/inquire-daily-itemchartprice", "FHKST03010100", {
+            "FID_COND_MRKT_DIV_CODE": "J", "FID_INPUT_ISCD": code,
+            "FID_INPUT_DATE_1": start.strftime("%Y%m%d"), "FID_INPUT_DATE_2": end.strftime("%Y%m%d"),
+            "FID_PERIOD_DIV_CODE": "D", "FID_ORG_ADJ_PRC": "0"})
+        part = [x for x in j.get("output2", []) if x.get("stck_bsop_date")]
+        if not part:
+            break
+        rows += part
+        end = datetime.strptime(part[-1]["stck_bsop_date"], "%Y%m%d") - timedelta(days=1)
+        time.sleep(0.07)
+    df = pd.DataFrame([{
+        "date": pd.to_datetime(x["stck_bsop_date"]), "open": float(x["stck_oprc"]),
+        "high": float(x["stck_hgpr"]), "low": float(x["stck_lwpr"]),
+        "close": float(x["stck_clpr"]), "volume": float(x["acml_vol"])} for x in rows])
+    return df.drop_duplicates("date").sort_values("date").reset_index(drop=True)
+
+
+def kis_volume_rank() -> pd.DataFrame:
+    """거래량 상위 30종목 (코스피+코스닥)."""
+    j = _get("/uapi/domestic-stock/v1/quotations/volume-rank", "FHPST01710000", {
+        "FID_COND_MRKT_DIV_CODE": "J", "FID_COND_SCR_DIV_CODE": "20171",
+        "FID_INPUT_ISCD": "0000", "FID_DIV_CLS_CODE": "0", "FID_BLNG_CLS_CODE": "0",
+        "FID_TRGT_CLS_CODE": "111111111", "FID_TRGT_EXLS_CLS_CODE": "0000000000",
+        "FID_INPUT_PRICE_1": "", "FID_INPUT_PRICE_2": "", "FID_VOL_CNT": "", "FID_INPUT_DATE_1": ""})
+    return pd.DataFrame([{
+        "code": x["mksc_shrn_iscd"], "name": x["hts_kor_isnm"],
+        "price": float(x["stck_prpr"]), "chg_pct": float(x["prdy_ctrt"]),
+        "volume": float(x["acml_vol"]), "amount_eok": float(x["acml_tr_pbmn"]) / 1e8,
+    } for x in j.get("output", [])])
+
+
+def kis_sector(code: str) -> str:
+    """업종명 (예: 건설업, 전기전자)."""
+    j = _get("/uapi/domestic-stock/v1/quotations/inquire-price", "FHKST01010100",
+             {"FID_COND_MRKT_DIV_CODE": "J", "FID_INPUT_ISCD": code})
+    return j.get("output", {}).get("bstp_kor_isnm", "")
+
+
+def kis_night_futures() -> dict | None:
+    """코스피200 야간선물 현재가.
+    종목코드는 .env의 KIS_NIGHT_FUT_CODE(예: 최근월물 코드)로 넣어주세요.
+    한투 계좌로 처음 돌릴 때 값이 안 나오면 README의 '야간선물' 항목을 확인하세요."""
+    code = _env("KIS_NIGHT_FUT_CODE")
+    if not code:
+        return None
+    j = _get("/uapi/domestic-futureoption/v1/quotations/inquire-price", "FHMIF10000000",
+             {"FID_COND_MRKT_DIV_CODE": _env("KIS_NIGHT_MRKT_CODE", "CM"), "FID_INPUT_ISCD": code})
+    o = j.get("output1", {})
+    return {"price": float(o.get("futs_prpr", 0) or 0), "chg_pct": float(o.get("futs_prdy_ctrt", 0) or 0)}
+
+
+# ---------------- 야후 (무료) ----------------
+def yf_quote(symbol: str) -> dict | None:
+    import yfinance as yf
+    h = yf.Ticker(symbol).history(period="5d", interval="1d")
+    if len(h) < 2:
+        return None
+    last, prev = float(h["Close"].iloc[-1]), float(h["Close"].iloc[-2])
+    return {"price": last, "chg_pct": (last / prev - 1) * 100, "time": h.index[-1]}
+
+
+def yf_intraday(symbol: str) -> pd.DataFrame:
+    import yfinance as yf
+    h = yf.Ticker(symbol).history(period="1d", interval="5m")
+    return h.reset_index()[["Datetime", "Close"]] if len(h) else pd.DataFrame()
+
+
+def yf_daily(code: str, market: str = "KS") -> pd.DataFrame:
+    """KIS 키 없을 때 대체: 005930 → 005930.KS (코스닥은 .KQ)."""
+    import yfinance as yf
+    h = yf.Ticker(f"{code}.{market}").history(period="2y", interval="1d", auto_adjust=False)
+    if h.empty and market == "KS":
+        return yf_daily(code, "KQ")
+    h = h.reset_index()
+    return pd.DataFrame({"date": h["Date"].dt.tz_localize(None), "open": h["Open"], "high": h["High"],
+                         "low": h["Low"], "close": h["Close"], "volume": h["Volume"]})
+
+
+def daily(code: str) -> pd.DataFrame:
+    return kis_daily(code) if kis_ready() else yf_daily(code)

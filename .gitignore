@@ -1,0 +1,6 @@
+.env
+.kis_token.json
+.venv/
+__pycache__/
+.streamlit/secrets.toml
+watchlist.txt
