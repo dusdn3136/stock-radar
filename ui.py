@@ -10,7 +10,8 @@ CSS = """
 <style>
 @import url('https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/static/pretendard.min.css');
 :root{--bg:#0b1220;--card:#131c2e;--card2:#1a2540;--line:#24314f;--ink:#eef2f8;--sub:#8b95a7;--up:#ff5a5f;--down:#4f8cff;--gold:#ffc24b}
-html,body,[class*=st-],.stApp{font-family:Pretendard,-apple-system,'Apple SD Gothic Neo',sans-serif!important}
+html,body,.stApp,.stApp p,.stApp label,.stApp input,.stApp textarea,.stApp button,.stApp summary,.stApp h1,.stApp h2,.stApp h3{font-family:Pretendard,-apple-system,'Apple SD Gothic Neo',sans-serif!important}
+[data-testid=stIconMaterial],.material-symbols-rounded,[data-testid=stExpanderIcon]{font-family:'Material Symbols Rounded'!important}
 .stApp{background:var(--bg)}
 header[data-testid=stHeader]{background:transparent}
 .block-container{padding:0.6rem 0.9rem 4rem;max-width:860px}
@@ -18,7 +19,8 @@ header[data-testid=stHeader]{background:transparent}
 .stTabs [data-baseweb=tab]{padding:10px 12px;font-size:15px;font-weight:600;color:var(--sub);white-space:nowrap}
 .stTabs [aria-selected=true]{color:var(--ink)!important}
 .stTabs [data-baseweb=tab-highlight]{background:var(--up)}
-.stButton>button{border-radius:12px;height:46px;font-weight:700;width:100%}
+.stButton,.stButton>div{width:100%}
+.stButton button{border-radius:12px;min-height:48px;font-weight:700;width:100%!important;font-size:16px}
 textarea,input{border-radius:10px!important}
 .r-top{display:flex;justify-content:space-between;align-items:flex-end;margin:4px 0 10px}
 .r-top h1{font-size:26px;font-weight:800;letter-spacing:-.02em;margin:0;padding:0;color:var(--ink)}
@@ -51,6 +53,7 @@ textarea,input{border-radius:10px!important}
 .v-buy{background:var(--up);color:#fff}.v-sell{background:var(--down);color:#fff}
 .v-watch{background:#3a2a2c;color:#ffb3b6}.v-warn{background:#1f2c4a;color:#a9c4ff}.v-none{background:var(--card2);color:var(--sub)}
 .chips{margin-top:10px;display:flex;flex-wrap:wrap;gap:6px}
+details.solo summary{cursor:pointer;color:var(--sub);font-size:14px;font-weight:700;margin:14px 0 6px}
 .chip{font-size:12.5px;font-weight:600;padding:4px 9px;border-radius:8px;background:var(--card2);color:var(--ink)}
 .chip.b{background:rgba(255,90,95,.14);color:#ffb0b3}.chip.s{background:rgba(79,140,255,.15);color:#b4ccff}
 .hi{margin-top:12px}
@@ -100,7 +103,7 @@ def market_status(now: datetime) -> tuple[str, str]:
 
 def top(now: datetime) -> str:
     s, c = market_status(now)
-    return (f"<div class='r-top'><h1>주식 레이더</h1><div class='st'>"
+    return (f"<div class='r-top'><h1>Mallang Signal</h1><div class='st'>"
             f"<span class='r-dot' style='background:{c}'></span>{s}<br>"
             f"{now.month}월 {now.day}일 ({WEEK[now.weekday()]}) {now:%H:%M}</div></div>")
 
@@ -169,7 +172,7 @@ def signal_card(code: str, name: str, theme: str, a: dict) -> str:
             f"<div class='foot'>손절 기준 {a['stop']:,.0f}원 (최근 10일 저점)</div></div>")
 
 
-def sector_block(name: str, rows: list[dict]) -> str:
+def sector_block(name: str, rows: list[dict], total: int | None = None) -> str:
     avg = sum(r["chg_pct"] for r in rows) / len(rows)
     mx = max(r["chg_pct"] for r in rows) or 1
     body = "".join(
@@ -177,7 +180,7 @@ def sector_block(name: str, rows: list[dict]) -> str:
         f"<span class='c'>+{r['chg_pct']:.1f}%</span></div>" for r in rows)
     amt = sum(r.get("amount_eok", 0) for r in rows)
     return (f"<div class='sec'><div class='top'><span class='tn'>{esc(name)}</span><span class='ta'>+{avg:.1f}%</span></div>"
-            f"<div class='ts'>{len(rows)}종목 · 거래대금 {amt:,.0f}억</div>{body}</div>")
+            f"<div class='ts'>{f'{total}종목 중 ' if total else ''}{len(rows)}종목 +5% 이상 · 거래대금 {amt:,.0f}억</div>{body}</div>")
 
 
 def verdict(head: str, body: str, color: str) -> str:
@@ -192,3 +195,21 @@ def kpi(items: list[tuple[str, str]]) -> str:
 
 def empty(msg: str) -> str:
     return f"<div class='empty'>{esc(msg)}</div>"
+
+
+def edge_bars(title: str, rows: list[tuple[str, float, float, int]]) -> str:
+    """조건별로 '아무 날이나 샀을 때'보다 10일 뒤 수익률이 몇 %p 좋았는지(빨강)/나빴는지(파랑)."""
+    mx = max([abs(e) for _, e, _, _ in rows] + [1e-9])
+    body = ""
+    for name, e, win, n in sorted(rows, key=lambda r: -r[1]):
+        c = UP if e > 0 else DOWN
+        w = abs(e) / mx * 50
+        bar = (f"<i style='position:absolute;top:0;bottom:0;border-radius:99px;background:{c};"
+               f"{'left:50%' if e > 0 else 'right:50%'};width:{w:.1f}%'></i>")
+        nn = f"{n / 10000:.1f}만" if n >= 10000 else f"{n:,}"
+        body += (f"<div class='row' style='grid-template-columns:minmax(0,9em) minmax(0,1fr) auto'>"
+                 f"<span class='a'>{esc(name)}</span><span class='bar' style='position:relative;background:var(--card2)'>"
+                 f"<b style='position:absolute;left:50%;top:-3px;bottom:-3px;width:1px;background:var(--sub)'></b>{bar}</span>"
+                 f"<span class='c' style='color:{c}'>{e:+.2f}%p</span></div>"
+                 f"<div style='font-size:12px;color:var(--sub);margin:2px 0 4px'>오른 확률 {win:.0f}% · {nn}번</div>")
+    return f"<div class='sec'><div class='tn' style='font-size:16px;font-weight:800;color:var(--ink)'>{esc(title)}</div>{body}</div>"

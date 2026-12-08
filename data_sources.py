@@ -28,11 +28,17 @@ def kis_ready() -> bool:
 
 
 # ---------------- KIS ----------------
+_MEM: dict = {}
+
+
 def _token() -> str:
-    # 토큰은 하루 1회 발급 권장 → 파일에 저장해 재사용
+    # 토큰은 하루 1회 발급 원칙 → 메모리·파일에 저장해 24시간 재사용
+    if _MEM.get("exp", 0) > time.time() + 600:
+        return _MEM["access_token"]
     if TOKEN_FILE.exists():
         t = json.loads(TOKEN_FILE.read_text())
         if t.get("exp", 0) > time.time() + 600:
+            _MEM.update(t)
             return t["access_token"]
     r = requests.post(f"{BASE}/oauth2/tokenP", json={
         "grant_type": "client_credentials",
@@ -40,8 +46,12 @@ def _token() -> str:
     }, timeout=10)
     r.raise_for_status()
     j = r.json()
-    TOKEN_FILE.write_text(json.dumps({"access_token": j["access_token"],
-                                      "exp": time.time() + int(j.get("expires_in", 86400))}))
+    t = {"access_token": j["access_token"], "exp": time.time() + int(j.get("expires_in", 86400))}
+    _MEM.update(t)
+    try:
+        TOKEN_FILE.write_text(json.dumps(t))
+    except OSError:
+        pass
     return j["access_token"]
 
 
@@ -84,11 +94,19 @@ def kis_daily(code: str, days: int = 400) -> pd.DataFrame:
     return df.drop_duplicates("date").sort_values("date").reset_index(drop=True)
 
 
-def kis_volume_rank() -> pd.DataFrame:
-    """거래량 상위 30종목 (코스피+코스닥)."""
+ETF_WORDS = ("KODEX", "TIGER", "KBSTAR", "RISE", "ACE", "SOL ", "HANARO", "ARIRANG", "KOSEF", "PLUS ",
+             "KIWOOM", "TIMEFOLIO", "WOORI", "1Q ", "BNK", "TREX", "FOCUS", "ETN", "레버리지", "인버스", "선물")
+
+
+def is_etf(name: str) -> bool:
+    return any(w in name.upper() for w in ETF_WORDS)
+
+
+def kis_volume_rank(blng: str = "0") -> pd.DataFrame:
+    """거래량 상위 30종목 (코스피+코스닥). blng: 0=거래량순, 3=거래대금순"""
     j = _get("/uapi/domestic-stock/v1/quotations/volume-rank", "FHPST01710000", {
         "FID_COND_MRKT_DIV_CODE": "J", "FID_COND_SCR_DIV_CODE": "20171",
-        "FID_INPUT_ISCD": "0000", "FID_DIV_CLS_CODE": "0", "FID_BLNG_CLS_CODE": "0",
+        "FID_INPUT_ISCD": "0000", "FID_DIV_CLS_CODE": "0", "FID_BLNG_CLS_CODE": blng,
         "FID_TRGT_CLS_CODE": "111111111", "FID_TRGT_EXLS_CLS_CODE": "0000000000",
         "FID_INPUT_PRICE_1": "", "FID_INPUT_PRICE_2": "", "FID_VOL_CNT": "", "FID_INPUT_DATE_1": ""})
     return pd.DataFrame([{
@@ -96,6 +114,14 @@ def kis_volume_rank() -> pd.DataFrame:
         "price": float(x["stck_prpr"]), "chg_pct": float(x["prdy_ctrt"]),
         "volume": float(x["acml_vol"]), "amount_eok": float(x["acml_tr_pbmn"]) / 1e8,
     } for x in j.get("output", [])])
+
+
+def kis_price(code: str) -> dict:
+    """현재가·등락률·업종·거래대금."""
+    o = _get("/uapi/domestic-stock/v1/quotations/inquire-price", "FHKST01010100",
+             {"FID_COND_MRKT_DIV_CODE": "J", "FID_INPUT_ISCD": code}).get("output", {})
+    return {"code": code, "price": float(o.get("stck_prpr", 0) or 0), "chg_pct": float(o.get("prdy_ctrt", 0) or 0),
+            "sector": o.get("bstp_kor_isnm", ""), "amount_eok": float(o.get("acml_tr_pbmn", 0) or 0) / 1e8}
 
 
 def kis_sector(code: str) -> str:
@@ -143,6 +169,26 @@ def yf_daily(code: str, market: str = "KS") -> pd.DataFrame:
     h = h.reset_index()
     return pd.DataFrame({"date": h["Date"].dt.tz_localize(None), "open": h["Open"], "high": h["High"],
                          "low": h["Low"], "close": h["Close"], "volume": h["Volume"]})
+
+
+def yf_bulk(items: list[tuple[str, str]], period: str = "2y") -> dict[str, pd.DataFrame]:
+    """여러 종목 일봉을 한 번에. items=[(code, 'KS'|'KQ')] → {code: DataFrame}"""
+    import yfinance as yf
+    syms = {f"{c}.{m}": c for c, m in items}
+    raw = yf.download(list(syms), period=period, interval="1d", group_by="ticker",
+                      auto_adjust=False, threads=True, progress=False)
+    out = {}
+    for sym, code in syms.items():
+        try:
+            h = raw[sym].dropna(subset=["Close"]) if len(syms) > 1 else raw.dropna(subset=["Close"])
+        except KeyError:
+            continue
+        if len(h) < 120:
+            continue
+        h = h.reset_index()
+        out[code] = pd.DataFrame({"date": pd.to_datetime(h["Date"]).dt.tz_localize(None), "open": h["Open"],
+                                  "high": h["High"], "low": h["Low"], "close": h["Close"], "volume": h["Volume"]})
+    return out
 
 
 def daily(code: str) -> pd.DataFrame:

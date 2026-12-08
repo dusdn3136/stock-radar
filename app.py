@@ -1,4 +1,4 @@
-"""주식 레이더 — 실행: ./실행하기.command (또는 streamlit run app.py)"""
+"""Mallang Signal — 실행: ./실행하기.command (또는 streamlit run app.py)"""
 from __future__ import annotations
 
 import json
@@ -25,9 +25,10 @@ import data_sources as ds  # noqa: E402
 import market_calendar as mc  # noqa: E402
 import signals as sg  # noqa: E402
 import ui  # noqa: E402
+import universe  # noqa: E402
 
 KST = ZoneInfo("Asia/Seoul")
-st.set_page_config(page_title="주식 레이더", page_icon="📈", layout="centered", initial_sidebar_state="collapsed")
+st.set_page_config(page_title="Mallang Signal", page_icon="📈", layout="centered", initial_sidebar_state="collapsed")
 st.markdown(ui.CSS, unsafe_allow_html=True)
 html = lambda s: st.markdown(s, unsafe_allow_html=True)  # noqa: E731
 
@@ -36,8 +37,40 @@ NAMES = {"005930": "삼성전자", "000660": "SK하이닉스", "277810": "레인
          "012450": "한화에어로스페이스", "079550": "LIG넥스원", "064350": "현대로템", "329180": "HD현대중공업",
          "042660": "한화오션", "010140": "삼성중공업", "034020": "두산에너빌리티", "373220": "LG에너지솔루션",
          "247540": "에코프로비엠", "086520": "에코프로", "207940": "삼성바이오로직스", "068270": "셀트리온",
-         "028050": "삼성E&A"}
+         "028050": "삼성E&A", "042700": "한미반도체", "058470": "리노공업", "108490": "로보티즈",
+         "058610": "에스피지", "388720": "유일로보틱스", "090360": "로보스타", "117730": "티로보틱스",
+         "272210": "한화시스템", "009540": "HD한국조선해양", "010620": "HD현대미포", "052690": "한전기술",
+         "051600": "한전KPS", "083650": "비에이치아이", "003670": "포스코퓨처엠", "006400": "삼성SDI",
+         "066970": "엘앤에프", "196170": "알테오젠", "000100": "유한양행"}
 WATCH_FILE = HERE / "watchlist.txt"
+
+
+@st.cache_data(ttl=86400, show_spinner="전체 종목 목록 불러오는 중…")
+def get_universe() -> pd.DataFrame:
+    return universe.load()
+
+
+UNI = get_universe()
+if len(UNI):
+    NAMES = {**NAMES, **dict(zip(UNI.code, UNI.name))}
+MARKET = dict(zip(UNI.code, UNI.market)) if len(UNI) else {}
+BY_NAME = {v.replace(" ", "").upper(): k for k, v in NAMES.items()}
+
+
+def to_code(x: str) -> str | None:
+    """'삼성E&A' 같은 종목명이나 '028050' 같은 코드 → 코드."""
+    x = x.strip().replace(" ", "").upper()
+    if x.isdigit() and len(x) == 6:
+        return x
+    return BY_NAME.get(x) or next((c for n, c in BY_NAME.items() if x and x in n), None)
+
+
+@st.cache_resource
+def model_box() -> dict:
+    return {"m": sg.load_model()}
+
+
+MODEL = model_box()["m"]
 
 
 def theme_of(code: str) -> str:
@@ -51,7 +84,17 @@ def get_daily(code: str) -> pd.DataFrame:
 
 @st.cache_data(ttl=120, show_spinner=False)
 def get_rank() -> pd.DataFrame:
-    return ds.kis_volume_rank()
+    """거래량 상위 + 거래대금 상위 합쳐서, ETF·ETN 빼고."""
+    df = pd.concat([ds.kis_volume_rank("0"), ds.kis_volume_rank("3")]).drop_duplicates("code")
+    return df[~df.name.map(ds.is_etf)].reset_index(drop=True)
+
+
+@st.cache_data(ttl=120, show_spinner=False)
+def get_price(code: str) -> dict | None:
+    try:
+        return ds.kis_price(code)
+    except Exception:
+        return None
 
 
 @st.cache_data(ttl=86400, show_spinner=False)
@@ -110,10 +153,14 @@ with tab_home:
 # ---------------- 신호 ----------------
 with tab_scan:
     html("<div class='r-h'>바닥 매수 · 매도 신호</div>")
-    st.caption("장 마감(15:30) 후 한 번 돌리는 걸 추천해요. 매수는 조건 3개, 매도는 2개 이상이면 떠요.")
-    default = WATCH_FILE.read_text(encoding="utf-8") if WATCH_FILE.exists() else "028050\n005930\n000660"
+    if MODEL:
+        st.caption(f"전체 {MODEL['stocks']:,}종목 과거 데이터로 학습한 기준으로 신호를 내요 ({MODEL['trained_at']} 학습). "
+                   "ETF·ETN은 빼고 개별 종목만 봐요.")
+    else:
+        st.caption("아직 학습 전이라 기본 규칙(매수 조건 3개, 매도 2개)으로 신호를 내요. 아래 '신호 학습'을 한 번 돌려주세요.")
+    default = WATCH_FILE.read_text(encoding="utf-8") if WATCH_FILE.exists() else "삼성E&A\n삼성전자\nSK하이닉스"
     with st.expander("관심 종목 편집", expanded=False):
-        codes_txt = st.text_area("종목 코드 (한 줄에 하나)", default, height=110, label_visibility="collapsed")
+        codes_txt = st.text_area("종목명 또는 6자리 코드 (한 줄에 하나)", default, height=110)
         use_rank = st.toggle("거래량 상위 30종목도 같이 보기", value=ds.kis_ready(), disabled=not ds.kis_ready())
         only_high = st.toggle(f"신고가 {sg.NEAR_HIGH_PCT:.0f}% 안쪽만", value=False)
     if st.button("스캔 시작", type="primary"):
@@ -121,8 +168,16 @@ with tab_scan:
             WATCH_FILE.write_text(codes_txt, encoding="utf-8")
         except Exception:
             pass
-        codes = [c.strip() for c in codes_txt.splitlines() if c.strip()]
+        lines = [c.strip() for c in codes_txt.splitlines() if c.strip()]
+        codes = [c for c in map(to_code, lines) if c]
+        miss = [x for x in lines if not to_code(x)]
+        if miss:
+            st.warning("이 이름은 못 찾았어요. 6자리 종목코드로 넣어주세요: " + ", ".join(miss))
         names = dict(NAMES)
+        etf = [c for c in codes if universe.is_etf(names.get(c, ""))]
+        codes = [c for c in codes if c not in etf]
+        if etf:
+            st.info("ETF는 신호에서 빼요: " + ", ".join(names.get(c, c) for c in etf))
         if use_rank and ds.kis_ready():
             try:
                 rk = get_rank()
@@ -134,7 +189,7 @@ with tab_scan:
         for n, code in enumerate(codes):
             bar.progress((n + 1) / len(codes), text=f"{names.get(code, code)} 분석 중")
             try:
-                res.append((code, sg.analyze(get_daily(code))))
+                res.append((code, sg.analyze(get_daily(code), MODEL)))
             except Exception:
                 continue
         bar.empty()
@@ -149,27 +204,95 @@ with tab_scan:
              or ui.empty("조건에 맞는 종목이 없어요."))
         st.caption("신호는 참고용이에요. 매수하면 손절 기준을 꼭 같이 지켜주세요.")
 
+    html("<div class='r-h'>신호 학습</div>")
+    st.caption("상장된 개별 종목 전체의 최근 2년 일봉을 돌려서, 각 조건이 떴을 때 10일 뒤 실제로 올랐는지·떨어졌는지를 "
+               "확인해요. 결과대로 조건마다 가중치를 주고, 과거 성과가 가장 좋았던 기준선을 신호 기준으로 써요.")
+    if MODEL:
+        b, br, sr = MODEL["base"], MODEL.get("buy_result", {}), MODEL.get("sell_result", {})
+        html(ui.kpi([("학습 종목", f"{MODEL['stocks']:,}"), ("매수 신호 승률", f"{br.get('win', 0):.0f}%"),
+                     ("10일 평균", f"{br.get('avg', 0):+.1f}%")]))
+        st.caption(f"비교 기준: 아무 날이나 샀을 때 10일 뒤 평균 {b['avg']:+.2f}%, 오른 확률 {b['win']:.0f}%. "
+                   f"매도 신호 뒤 10일 평균 {sr.get('avg', 0):+.2f}%.")
+        html(ui.edge_bars("어떤 조건일 때 올랐나 (매수 조건)", [(sg.BUY[k], v["edge"], v["win"], v["n"]) for k, v in MODEL["buy"].items()]))
+        html(ui.edge_bars("어떤 조건일 때 떨어졌나 (매도 조건)", [(sg.SELL[k], v["edge"], v["win"], v["n"]) for k, v in MODEL["sell"].items()]))
+    scope = st.segmented_control("학습 범위", ["전체 종목", "500종목 표본"], default="전체 종목",
+                                 label_visibility="collapsed") or "전체 종목"
+    if st.button("신호 학습 시작" if not MODEL else "다시 학습하기"):
+        if not len(UNI):
+            st.error("전체 종목 목록을 못 받아왔어요. 잠시 뒤 다시 해주세요.")
+        else:
+            items = list(zip(UNI.code, UNI.market))
+            if scope != "전체 종목":
+                items = UNI.sample(min(500, len(UNI)), random_state=1)[["code", "market"]].values.tolist()
+            frames, bar, step = [], st.progress(0.0), 150
+            for i in range(0, len(items), step):
+                bar.progress(min(1.0, (i + step) / len(items)), text=f"과거 데이터 받는 중 {min(i + step, len(items)):,}/{len(items):,}종목")
+                try:
+                    frames += list(ds.yf_bulk(items[i:i + step]).values())
+                except Exception:
+                    continue
+            bar.progress(1.0, text=f"{len(frames):,}종목 분석 중…")
+            if len(frames) < 50:
+                st.error("데이터를 충분히 못 받았어요. 잠시 뒤 다시 해주세요.")
+            else:
+                m = sg.calibrate(frames)
+                sg.save_model(m)
+                model_box()["m"] = m
+                bar.empty()
+                st.success(f"{m['stocks']:,}종목으로 학습 끝! 이제 신호가 학습 결과대로 떠요.")
+                st.rerun()
+    if MODEL:
+        st.download_button("학습 결과 파일 받기 (calibration.json)", json.dumps(MODEL, ensure_ascii=False, indent=1),
+                           "calibration.json", "application/json")
+        st.caption("앱이 재시작되면 학습 결과가 지워질 수 있어요. 이 파일을 stock-radar 폴더에 넣고 git push 하면 계속 유지돼요.")
+
 # ---------------- 주도주 ----------------
 with tab_lead:
-    html("<div class='r-h'>오늘의 주도주</div>")
-    st.caption("거래량 상위 중 +5% 넘게 오른 종목을 테마·업종별로 묶어요.")
+    html("<div class='r-h'>오늘의 주도 섹터</div>")
+    st.caption("같은 섹터에서 여러 종목이 함께 +5% 넘게 올라야 주도 섹터로 봐요. ETF·ETN은 빼요.")
     if not ds.kis_ready():
         html(ui.empty("한국투자증권 API 키를 넣으면 켜져요. (Secrets에 KIS_APP_KEY, KIS_APP_SECRET)"))
-    elif st.button("주도주 불러오기", type="primary"):
-        try:
-            rk = get_rank()
-            lead = rk[rk.chg_pct >= 5].copy()
-            if lead.empty:
-                html(ui.empty("지금은 거래량 상위 중 5% 넘게 오른 종목이 없어요."))
-            else:
-                lead["grp"] = [theme_of(c) or get_sector(c) or "기타" for c in lead.code]
-                groups = sorted(lead.groupby("grp"), key=lambda g: -g[1].chg_pct.mean())
-                html(ui.kpi([("주도주", f"{len(lead)}개"), ("섹터", f"{len(groups)}개"),
-                             ("1등", f"+{lead.chg_pct.max():.1f}%")]))
-                html("".join(ui.sector_block(g, sub.sort_values("chg_pct", ascending=False).to_dict("records"))
-                             for g, sub in groups))
-        except Exception as e:
-            st.error(f"불러오기 실패: {e}")
+    else:
+        min_n = st.segmented_control("최소 종목 수", [2, 3, 4], default=2,
+                                     format_func=lambda n: f"{n}종목 이상", label_visibility="collapsed") or 2
+        if st.button("주도 섹터 찾기", type="primary"):
+            try:
+                pool = {}
+                rk = get_rank()
+                for r in rk.to_dict("records"):
+                    pool[r["code"]] = {**r, "grp": theme_of(r["code"]).split(", ")[0] or get_sector(r["code"]) or "기타"}
+                # 테마 소속 종목은 순위에 없어도 직접 시세를 확인 (같이 올랐는지 보기 위해)
+                totals = {}
+                for t, codes in THEMES.items():
+                    totals[t] = len(codes)
+                    for c in codes:
+                        if c in pool:
+                            pool[c]["grp"] = t
+                            continue
+                        q = get_price(c)
+                        if q:
+                            pool[c] = {**q, "name": NAMES.get(c, c), "grp": t}
+                up = [r for r in pool.values() if r["chg_pct"] >= 5]
+                by = {}
+                for r in up:
+                    by.setdefault(r["grp"], []).append(r)
+                lead = {g: v for g, v in by.items() if len(v) >= min_n}
+                solo = [r for g, v in by.items() if len(v) < min_n for r in v]
+                order = sorted(lead.items(), key=lambda kv: (-len(kv[1]), -sum(x["chg_pct"] for x in kv[1]) / len(kv[1])))
+                html(ui.kpi([("주도 섹터", f"{len(lead)}개"),
+                             ("주도주", f"{sum(len(v) for v in lead.values())}종목"),
+                             ("+5% 종목", f"{len(up)}개")]))
+                if order:
+                    html("".join(ui.sector_block(g, sorted(v, key=lambda x: -x["chg_pct"]), totals.get(g))
+                                 for g, v in order))
+                else:
+                    html(ui.empty(f"오늘은 {min_n}종목 이상 같이 오른 섹터가 없어요."))
+                if solo:
+                    html("<details class='solo'><summary>단독 급등 종목 " + str(len(solo)) + "개 (주도주 아님)</summary>"
+                         + ui.sector_block("단독 급등", sorted(solo, key=lambda x: -x["chg_pct"])) + "</details>")
+            except Exception as e:
+                st.error(f"불러오기 실패: {e}")
+        st.caption("테마(로봇, 방산 등)와 소속 종목은 themes.json에서 추가·수정할 수 있어요.")
 
 # ---------------- 달력 ----------------
 with tab_cal:
@@ -200,10 +323,13 @@ with tab_cal:
 with tab_look:
     html("<div class='r-h'>과거에 신호가 떴었나?</div>")
     st.caption("빨간 ▲ 바닥 매수, 파란 ▼ 매도 신호. 점을 누르면 근거와 10일 뒤 수익률이 보여요.")
-    code = st.text_input("종목 코드", "028050")
+    q = st.text_input("종목명 또는 6자리 코드", "삼성E&A")
+    code = to_code(q) if q else None
+    if q and not code:
+        st.warning("이 이름은 못 찾았어요. 6자리 종목코드로 넣어주세요. (네이버 증권에서 종목 검색하면 이름 옆에 나와요)")
     if code:
         try:
-            h = sg.history(get_daily(code.strip())).tail(250)
+            h = sg.history(get_daily(code), MODEL).tail(250)
             base = alt.Chart(h).encode(x=alt.X("date:T", title=None, axis=alt.Axis(format="%m/%d", labelColor="#8b95a7", grid=False)))
             y = alt.Y("close:Q", scale=alt.Scale(zero=False), title=None, axis=alt.Axis(labelColor="#8b95a7", gridColor="#24314f"))
             price = base.mark_area(line={"color": "#eef2f8", "strokeWidth": 1.6}, color=alt.Gradient(
