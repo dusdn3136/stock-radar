@@ -131,17 +131,31 @@ def kis_sector(code: str) -> str:
     return j.get("output", {}).get("bstp_kor_isnm", "")
 
 
+def front_month_code(now: datetime | None = None) -> str:
+    """코스피200 선물 최근월물 코드. 예: 2026년 12월물 → A01612 (분기 3·6·9·12월, 만기 둘째 목요일)."""
+    now = now or datetime.now()
+    y, m = now.year, now.month
+    while True:
+        if m % 3 == 0:
+            first = datetime(y, m, 1)
+            exp = first + timedelta(days=(3 - first.weekday()) % 7 + 7)   # 둘째 목요일
+            if now.date() < exp.date() or (now.date() == exp.date() and now.hour < 16):
+                return f"A01{y % 10}{m:02d}"
+        m += 1
+        if m > 12:
+            y, m = y + 1, 1
+
+
 def kis_night_futures() -> dict | None:
-    """코스피200 야간선물 현재가.
-    종목코드는 .env의 KIS_NIGHT_FUT_CODE(예: 최근월물 코드)로 넣어주세요.
-    한투 계좌로 처음 돌릴 때 값이 안 나오면 README의 '야간선물' 항목을 확인하세요."""
-    code = _env("KIS_NIGHT_FUT_CODE")
-    if not code:
-        return None
+    """코스피200 야간선물 현재가 (시장구분 CM). 종목코드는 최근월물 자동, .env의 KIS_NIGHT_FUT_CODE로 덮어쓰기 가능."""
+    code = _env("KIS_NIGHT_FUT_CODE") or front_month_code()
     j = _get("/uapi/domestic-futureoption/v1/quotations/inquire-price", "FHMIF10000000",
              {"FID_COND_MRKT_DIV_CODE": _env("KIS_NIGHT_MRKT_CODE", "CM"), "FID_INPUT_ISCD": code})
-    o = j.get("output1", {})
-    return {"price": float(o.get("futs_prpr", 0) or 0), "chg_pct": float(o.get("futs_prdy_ctrt", 0) or 0)}
+    o = j.get("output1", {}) or {}
+    price = float(o.get("futs_prpr", 0) or 0)
+    if not price:
+        return None
+    return {"price": price, "chg_pct": float(o.get("futs_prdy_ctrt", 0) or 0), "code": code}
 
 
 # ---------------- 야후 (무료) ----------------

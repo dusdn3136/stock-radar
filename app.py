@@ -129,17 +129,21 @@ tab_home, tab_scan, tab_lead, tab_cal, tab_look = st.tabs(["오늘 시장", "신
 with tab_home:
     @st.fragment(run_every=60)
     def live_panel():
-        items = [("나스닥100 선물", "NQ=F", False), ("S&P500 선물", "ES=F", False),
-                 ("코스피", "^KS11", False), ("원/달러", "KRW=X", True)]
-        qs = {s: get_quote(s) for _, s, _ in items}
-        html("<div class='r-grid'>" + "".join(
-            ui.quote_card(n, qs[s], get_intraday(s), inv) for n, s, inv in items) + "</div>")
-        night = None
+        night, night_err = None, ""
         if ds.kis_ready():
             try:
                 night = ds.kis_night_futures()
-            except Exception:
-                night = None
+            except Exception as e:
+                night_err = str(e)
+        items = [("나스닥100 선물", "NQ=F", False), ("S&P500 선물", "ES=F", False),
+                 ("코스피", "^KS11", False), ("원/달러", "KRW=X", True)]
+        qs = {s: get_quote(s) for _, s, _ in items}
+        cards = [ui.quote_card(n, qs[s], get_intraday(s), inv) for n, s, inv in items]
+        if night:   # 야간선물이 있으면 S&P 자리에
+            cards[1] = ui.quote_card("코스피200 야간선물", night)
+        html("<div class='r-grid'>" + "".join(cards) + "</div>")
+        if ds.kis_ready() and not night:
+            st.caption(f"야간선물 시세를 못 받았어요 ({night_err or '응답 없음'}). 야간장은 18:00~다음날 05:00예요.")
         nq = qs["NQ=F"]["chg_pct"] if qs["NQ=F"] else None
         msg, col = mc.futures_comment(nq, night["chg_pct"] if night else None)
         html(ui.call(msg, col, f"선물은 약 10분 지연 · 1분마다 갱신 · {datetime.now(KST):%H:%M} 기준"))
