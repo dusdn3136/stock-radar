@@ -185,6 +185,14 @@ def get_ai(name: str, news_t: tuple, rep_t: tuple) -> str:
         return ""
 
 
+@st.cache_data(ttl=86400, show_spinner=False)
+def get_news_on(name: str, day: str) -> list:
+    try:
+        return ds.news(name, n=2, on=datetime.fromisoformat(day))
+    except Exception:
+        return []
+
+
 @st.cache_data(ttl=1800, show_spinner=False)
 def get_news(name: str) -> list:
     try:
@@ -211,7 +219,7 @@ def get_intraday(sym: str) -> list[float]:
 
 
 html(ui.top(datetime.now(KST)))
-tab_home, tab_scan, tab_lead, tab_cal, tab_look = st.tabs(["오늘 시장", "신호", "주도주", "달력", "되돌아보기"])
+tab_home, tab_scan, tab_lead, tab_cal, tab_look = st.tabs(["오늘 시장", "신호", "주도주", "달력", "종목별 보기"])
 
 # ---------------- 오늘 시장 ----------------
 with tab_home:
@@ -341,7 +349,13 @@ with tab_scan:
             rp = get_research(c) if i < 15 else []
             good, bad = ds.catalyst_tags([x["title"] for x in nw] + [x["title"] for x in rp])
             ai = get_ai(names.get(c, c), tuple(x["title"] for x in nw), tuple(x["title"] for x in rp)) if i < 10 else ""
-            cards.append(ui.signal_card(c, names.get(c, ""), label, a, about, nw, sg.reason(a, MODEL), cap,
+            why = sg.reason(a, MODEL)
+            if why and nw:
+                why += (f"\n재료: '{nw[0]['title']}' 소식이 오늘 움직임의 이유로 보여요."
+                        if a["verdict"] == "바닥 매수 신호" else f"\n악재 확인: '{nw[0]['title']}'")
+            elif why:
+                why += "\n재료: 최근 3일 안에 이유가 담긴 기사는 없어요. 차트·수급 신호 위주예요."
+            cards.append(ui.signal_card(c, names.get(c, ""), label, a, about, nw, why, cap,
                                         rp, good, bad, ai))
         if not cards:
             html(ui.empty("오늘은 신호가 뜬 종목이 없어요."))
@@ -493,10 +507,10 @@ with tab_cal:
         if fc or ac:
             html(ui.verdict(*mc.judge(pick[4], ac, fc)))
 
-# ---------------- 되돌아보기 ----------------
+# ---------------- 종목별 보기 ----------------
 with tab_look:
-    html("<div class='r-h'>과거에 신호가 떴었나?</div>")
-    st.caption("빨간 ▲ 바닥 매수, 파란 ▼ 매도 신호. 점을 누르면 근거와 10일 뒤 수익률이 보여요.")
+    html("<div class='r-h'>종목별 보기</div>")
+    st.caption("빨간 ▲ 바닥 매수, 파란 ▼ 매도 신호. 점을 누르면 그날 종가와 근거가 보이고, 아래에 신호마다 이유와 그때 뉴스가 나와요.")
     q = st.text_input("종목명 또는 6자리 코드", "삼성E&A")
     code = to_code(q) if q else None
     if q and not code:
@@ -512,17 +526,46 @@ with tab_look:
             ma = base.mark_line(color="#ffc24b", strokeDash=[4, 3], strokeWidth=1.2).encode(y="ma20:Q")
             b = base.transform_filter("datum.buy_signal != ''").mark_point(shape="triangle-up", size=150, filled=True,
                 color=ui.UP, opacity=1).encode(y="low:Q", tooltip=[alt.Tooltip("date:T", title="날짜"),
-                alt.Tooltip("buy_signal", title="근거"), alt.Tooltip("ret10", format="+.1f", title="10일 뒤 %")])
+                alt.Tooltip("close", format=",.0f", title="종가(원)"), alt.Tooltip("buy_signal", title="근거"),
+                alt.Tooltip("ret10", format="+.1f", title="10일 뒤 %")])
             s = base.transform_filter("datum.sell_signal != ''").mark_point(shape="triangle-down", size=150, filled=True,
                 color=ui.DOWN, opacity=1).encode(y="high:Q", tooltip=[alt.Tooltip("date:T", title="날짜"),
-                alt.Tooltip("sell_signal", title="근거")])
+                alt.Tooltip("close", format=",.0f", title="종가(원)"), alt.Tooltip("sell_signal", title="근거")])
             st.altair_chart((price + ma + b + s).properties(height=320, background="transparent")
                             .configure_view(strokeWidth=0), use_container_width=True)
             bs = h[(h.buy_signal != "") & h.ret10.notna()]
             if len(bs):
-                html(ui.kpi([("바닥 신호", f"{len(bs)}번"), ("10일 뒤 상승", f"{(bs.ret10 > 0).sum()}번"),
-                             ("평균 수익", f"{bs.ret10.mean():+.1f}%")]))
+                # 매수 신호에 사서 → 다음 매도 신호(없으면 오늘)에 팔았다면
+                hh = h.reset_index(drop=True)
+                trades, i = [], 0
+                while i < len(hh):
+                    if hh.buy_signal.iloc[i]:
+                        j = next((k for k in range(i + 1, len(hh)) if hh.sell_signal.iloc[k]), len(hh) - 1)
+                        trades.append((hh.close.iloc[j] / hh.close.iloc[i] - 1) * 100)
+                        i = j + 1
+                    else:
+                        i += 1
+                html(ui.kpi([("바닥 신호", f"{len(bs)}번"), ("10일 뒤 평균", f"{bs.ret10.mean():+.1f}%"),
+                             ("매도 신호까지 보유", f"{sum(trades) / len(trades):+.1f}%" if trades else "-")]))
+                st.caption("10일 뒤 평균 = 신호 뜬 날 사서 딱 10거래일 뒤 판 경우. "
+                           "매도 신호까지 보유 = ▲에 사서 다음 ▼(없으면 오늘)에 판 경우의 평균이에요.")
             else:
                 html(ui.empty("최근 1년 안에 바닥 매수 신호가 없었어요."))
+            # 신호마다: 날짜·그날 종가·자세한 이유·결과·그때 뉴스 (최근 8개)
+            hh = h.reset_index(drop=True)
+            sig = hh[(hh.buy_signal != "") | (hh.sell_signal != "")]
+            if len(sig):
+                html("<div class='r-h'>신호별 이유</div>")
+                nm = NAMES.get(code, code)
+                for idx, r in list(sig.iterrows())[::-1][:8]:
+                    is_buy = bool(r.buy_signal)
+                    upto = None
+                    if is_buy:
+                        j = next((k for k in range(idx + 1, len(hh)) if hh.sell_signal.iloc[k]), None)
+                        if j is not None:
+                            upto = (hh.close.iloc[j] / r.close - 1) * 100
+                    day = r.date.strftime("%Y-%m-%d")
+                    html(ui.past_signal("buy" if is_buy else "sell", day, r.close, r.detail,
+                                        r.ret10 if is_buy else None, upto, get_news_on(nm, day)))
         except Exception as e:
             st.error(f"데이터를 못 받았어요: {e}")

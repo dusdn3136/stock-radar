@@ -177,6 +177,45 @@ def save_model(model: dict) -> None:
 
 
 # ---------------- 화면용 ----------------
+def details(d: pd.DataFrame, i: int, keys: list[str]) -> list[str]:
+    """조건마다 실제 숫자를 넣은 설명."""
+    r, p = d.iloc[i], d.iloc[max(i - 1, 0)]
+    f = lambda x: f"{x:,.0f}원"  # noqa: E731
+    vr = r.volume / r.vol20 if r.vol20 else 0
+    out = []
+    for k in keys:
+        if k == "b_vol_dry":
+            w = d["volume"].iloc[max(i - 6, 0):i].mean()
+            out.append(f"최근 조정 6일 동안 거래량이 평소의 {w / r.vol20 * 100:.0f}% 수준으로 줄어 → 파는 사람이 별로 없었어요")
+        elif k == "b_ma20":
+            out.append(f"20일선({f(r.ma20)}) 근처까지 내려왔다가 그 위({f(r.close)})에서 마감 → 지지선 역할을 했어요")
+        elif k == "b_higher_low":
+            lo1 = d["low"].iloc[max(i - 9, 0):i + 1].min()
+            lo0 = d["low"].iloc[max(i - 30, 0):max(i - 9, 1)].min()
+            out.append(f"최근 저점 {f(lo1)}이 그 전 저점 {f(lo0)}보다 높아요 → 바닥을 높여가는 중이에요")
+        elif k == "b_vol_bull":
+            out.append(f"거래량이 20일 평균의 {vr:.1f}배로 터지면서 {((r.close / p.close) - 1) * 100:+.1f}% 양봉 → 큰 매수세가 들어왔어요")
+        elif k == "b_rsi":
+            rmin = d["rsi"].iloc[max(i - 3, 0):i + 1].min()
+            out.append(f"RSI가 {rmin:.0f}까지 내려갔다가 {r.rsi:.0f}로 반등 → 과매도에서 벗어나는 중이에요")
+        elif k == "b_gc":
+            out.append(f"20일선({f(r.ma20)})이 60일선({f(r.ma60)})을 위로 뚫었어요(골든크로스) → 중기 추세가 위로 돌았어요")
+        elif k == "b_near_high":
+            out.append(f"52주 신고가 {f(r.high52)}까지 {(r.high52 / r.close - 1) * 100:.1f}% 남음 → 위에서 물려 있는 매물이 적어요")
+        elif k == "s_ma20_break":
+            out.append(f"종가 {f(r.close)}가 20일선({f(r.ma20)}) 아래로 내려갔어요 → 단기 추세가 꺾였어요")
+        elif k == "s_top_bear":
+            out.append(f"고점 근처에서 거래량 {vr:.1f}배 음봉({((r.close / p.close) - 1) * 100:+.1f}%) → 큰손이 팔고 나간 흔적이에요")
+        elif k == "s_rsi_hot":
+            out.append(f"RSI가 {p.rsi:.0f}(과열)에서 {r.rsi:.0f}로 꺾였어요 → 단기 고점일 가능성")
+        elif k == "s_low_break":
+            lo = d["low"].iloc[max(i - 10, 0):i].min()
+            out.append(f"최근 10일 저점 {f(lo)}을 깨고 {f(r.close)}에 마감 → 손절 라인 이탈이에요")
+        elif k == "s_dead":
+            out.append(f"5일선({f(r.ma5)})이 20일선({f(r.ma20)}) 아래로 내려갔어요(데드크로스)")
+    return out
+
+
 def analyze(df: pd.DataFrame, model: dict | None = None) -> dict:
     d = flags(df)
     buy_v, sell_v = verdicts(d, model)
@@ -197,7 +236,11 @@ def analyze(df: pd.DataFrame, model: dict | None = None) -> dict:
         verdict = "-"
     return {"date": r.date, "close": float(r.close), "rsi": float(r.rsi), "high52": float(r.high52),
             "gap_to_high_pct": round(float(gap), 1), "near_high": bool(r.b_near_high),
-            "buy": buy, "sell": sell, "verdict": verdict, "stop": float(r.stop)}
+            "buy": buy, "sell": sell, "verdict": verdict, "stop": float(r.stop),
+            "detail_map": {k: details(d, i, [k])[0] for k in list(BUY) + list(SELL) if r[k]},
+            "buy_detail": details(d, i, [k for k in BUY if r[k]]),
+            "sell_detail": details(d, i, [k for k in SELL if r[k]]),
+            "chg": float((r.close / d["close"].iloc[i - 1] - 1) * 100) if i > 0 else 0.0}
 
 
 def history(df: pd.DataFrame, model: dict | None = None) -> pd.DataFrame:
@@ -205,6 +248,8 @@ def history(df: pd.DataFrame, model: dict | None = None) -> pd.DataFrame:
     buy_v, sell_v = verdicts(d, model)
     d["buy_signal"] = [", ".join(BUY[k] for k in BUY if row[k]) if b else "" for (_, row), b in zip(d.iterrows(), buy_v)]
     d["sell_signal"] = [", ".join(SELL[k] for k in SELL if row[k]) if s else "" for (_, row), s in zip(d.iterrows(), sell_v)]
+    d["detail"] = [" / ".join(details(d, i, [k for k in (BUY if b else SELL) if d.iloc[i][k]])) if (b or s) else ""
+                   for i, (b, s) in enumerate(zip(buy_v, sell_v))]
     return d
 
 
@@ -237,8 +282,9 @@ def reason(a: dict, model: dict | None) -> str:
     if model:   # 학습에서 효과가 컸던 조건부터
         side = model["buy"] if a["verdict"] == "바닥 매수 신호" else model["sell"]
         keys = sorted(keys, key=lambda k: -side.get(k, {}).get("w", 0))
-    parts = [WHY[k] for k in keys[:3]]
-    txt = (" · ".join(parts) + " → " if parts else "") + tail
+    dm = a.get("detail_map", {})
+    lines = [dm.get(k, WHY[k]) for k in keys]
+    txt = "\n".join(f"• {x}" for x in lines[:4]) + f"\n→ {tail}"
     if res:
         txt += f" 과거 같은 신호 {res.get('n', 0):,}번 뒤 10일 평균 {res.get('avg', 0):+.1f}%, 오른 확률 {res.get('win', 0):.0f}%였어요."
     return txt

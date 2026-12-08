@@ -221,13 +221,17 @@ def _rss(q: str) -> list:
     return list(ET.fromstring(r.content).iter("item"))
 
 
-def news(name: str, n: int = 3, days: int = 3) -> list[dict]:
+def news(name: str, n: int = 3, days: int = 3, on: datetime | None = None) -> list[dict]:
     """'왜 오르는지'가 담긴 최근 기사 위주로. [{title, link, source, when}]
     - 주가만 나열하는 마감분석·시황 기사는 빼고
     - 수주·실적·기대·수혜 같은 '이유' 단어가 있는 제목을 앞으로"""
     from email.utils import parsedate_to_datetime
     items = []
-    for q in (f'"{name}" (수주 OR 실적 OR 계약 OR 기대 OR 수혜 OR 승인 OR 목표가 OR 호재)', f'"{name}" 특징주', f'"{name}"'):
+    win = ""
+    if on is not None:   # 과거 특정 날짜 앞뒤 기사 (신호 뜬 날의 재료 찾기)
+        win = f" after:{(on - timedelta(days=4)):%Y-%m-%d} before:{(on + timedelta(days=2)):%Y-%m-%d}"
+    for q in (f'"{name}" (수주 OR 실적 OR 계약 OR 기대 OR 수혜 OR 승인 OR 목표가 OR 호재 OR 악재 OR 하향){win}',
+              f'"{name}" 특징주{win}', f'"{name}"{win}'):
         try:
             items += _rss(q)
         except Exception:
@@ -238,7 +242,7 @@ def news(name: str, n: int = 3, days: int = 3) -> list[dict]:
             when = parsedate_to_datetime(it.findtext("pubDate"))
         except Exception:
             continue
-        if (now - when).days > days:
+        if on is None and (now - when).days > days:
             continue
         title, src = it.findtext("title") or "", it.findtext("source") or ""
         if src and title.endswith(" - " + src):
