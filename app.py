@@ -46,11 +46,14 @@ WATCH_FILE = HERE / "watchlist.txt"
 
 
 @st.cache_data(ttl=86400, show_spinner="전체 종목 목록 불러오는 중…")
-def get_universe() -> pd.DataFrame:
+def get_universe(version: int = 2) -> pd.DataFrame:   # version을 올리면 예전 캐시를 버림
     return universe.load()
 
 
-UNI = get_universe()
+UNI = get_universe(2)
+for _col in ("code", "name", "market", "size"):
+    if _col not in UNI.columns:
+        UNI[_col] = ""
 if len(UNI):
     NAMES = {**NAMES, **dict(zip(UNI.code, UNI.name))}
 MARKET = dict(zip(UNI.code, UNI.market)) if len(UNI) else {}

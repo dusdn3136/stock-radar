@@ -264,6 +264,10 @@ SHORT = {"fomc": "FOMC", "inflation": None, "jobs": "고용", "bok": "금통위"
 
 
 def short_label(title: str, kind: str) -> str:
+    if "수입물가" in title:
+        return "수입물가"
+    if "무역" in title:
+        return "무역"
     for k in ("CPI", "PPI", "PCE", "GDP", "JOLTS"):
         if k in title:
             return k
@@ -290,10 +294,13 @@ def month_grid(year: int, month: int, events: list) -> str:
         wd = (d.weekday() + 1) % 7
         cls = "dy" + (" today" if d == today else "") + (" hol" if any(e[4] == "holiday" for e in evs) else "")
         tags = ""
-        for e in sorted(evs, key=lambda e: -e[5]):
-            c = "h" if e[4] == "holiday" else ("hot" if e[5] >= 3 else "us" if e[2] == "US" else "kr")
-            flag = ("🇺🇸 " if e[2] == "US" else "🇰🇷 ") if e[4] == "holiday" else ""
-            tags += f"<span class='e {c}'>{flag}{esc(short_label(e[3], e[4]))}</span>"
+        for e in sorted([e for e in evs if e[4] != "holiday"], key=lambda e: -e[5]):
+            c = "hot" if e[5] >= 3 else "us" if e[2] == "US" else "kr"
+            tags += f"<span class='e {c}'>{esc(short_label(e[3], e[4]))}</span>"
+        hol = sorted({e[2] for e in evs if e[4] == "holiday"})
+        if hol:
+            who = "한·미" if len(hol) == 2 else ("미국" if hol[0] == "US" else "한국")
+            tags += f"<span class='e h'>{who} 휴장</span>"
         cells += (f"<div class='{cls}'><div class='n{' sun' if wd == 0 else ' sat' if wd == 6 else ''}'>{d.day}</div>"
                   f"{tags}</div>")
     return f"<div class='cal'>{head}{cells}</div>"
