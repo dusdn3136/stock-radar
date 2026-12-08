@@ -548,7 +548,13 @@ with tab_look:
                         .resample(rule).agg({"open": "first", "high": "max", "low": "min", "close": "last"})
                         .dropna().reset_index())
             bars["up"] = bars["close"] >= bars["open"]
-            xax = alt.X("date:T", title=None, axis=alt.Axis(format="%m/%d", labelColor="#8b95a7", grid=False))
+            if itv == "일봉":   # 주말·휴일 빈칸 없이 거래일만 붙여서
+                for _df in (bars, h):
+                    _df["d"] = _df["date"].dt.strftime("%m/%d")
+                xax = alt.X("d:O", sort=None, title=None,
+                            axis=alt.Axis(labelColor="#8b95a7", grid=False, labelAngle=0, labelOverlap=True))
+            else:
+                xax = alt.X("date:T", title=None, axis=alt.Axis(format="%y/%m", labelColor="#8b95a7", grid=False))
             yax = alt.Y("low:Q", scale=alt.Scale(zero=False), title=None, axis=alt.Axis(labelColor="#8b95a7", gridColor="#24314f"))
             colr = alt.condition("datum.up", alt.value(ui.UP), alt.value(ui.DOWN))
             cb = alt.Chart(bars).encode(x=xax)
@@ -562,8 +568,8 @@ with tab_look:
             if itv == "일봉":
                 layers.append(alt.Chart(h).mark_line(color="#ffc24b", strokeDash=[4, 3], strokeWidth=1.2)
                               .encode(x=xax, y="ma20:Q"))
-            sig_b = h[h.buy_signal != ""]
-            sig_s = h[h.sell_signal != ""]
+            sig_b = h[h.buy_signal != ""].copy()
+            sig_s = h[h.sell_signal != ""].copy()
             if len(sig_b):
                 layers.append(alt.Chart(sig_b).mark_point(shape="triangle-up", size=170, filled=True, color="#ffd1d3",
                               stroke=ui.UP, strokeWidth=2, opacity=1).encode(

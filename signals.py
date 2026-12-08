@@ -30,6 +30,9 @@ BUY = {
     "b_rsi": "RSI 40대 반등",
     "b_gc": "골든크로스(20/60)",
     "b_near_high": "52주 신고가 5% 이내",
+    "b_oversold": "급락·과매도 구간",
+    "b_capit": "투매(대량 거래·긴 아래꼬리)",
+    "b_reversal": "전날 고가 돌파 반등",
 }
 SELL = {
     "s_ma20_break": "20일선 종가 이탈",
@@ -68,6 +71,14 @@ def flags(df: pd.DataFrame) -> pd.DataFrame:
     gc = (ma20 > ma60) & (ma20.shift(1) <= ma60.shift(1))
     d["b_gc"] = gc.astype(float).rolling(6).max().eq(1)
     d["b_near_high"] = c >= d["high52"] * (1 - NEAR_HIGH_PCT / 100)
+    # --- 급락 후 반등(V자 바닥) 잡기 ---
+    rng_ = (h - l).replace(0, np.nan)
+    lower_wick = (np.minimum(o, c) - l) / rng_
+    d["b_oversold"] = (r.rolling(5).min() < 32) | ((c / ma20).rolling(5).min() < 0.90)
+    capit_day = (v >= vol20 * 2) & ((lower_wick >= 0.4) | (c / c.shift(1) - 1 <= -0.05))
+    d["b_capit"] = capit_day.astype(float).rolling(5).max().eq(1)
+    d["b_reversal"] = (c > h.shift(1)) & (c > o) & (c >= c.shift(1) * 1.015)
+    d["capit_low"] = l.rolling(5).min()
 
     d["s_ma20_break"] = (c < ma20) & (c.shift(1) >= ma20.shift(1))
     d["s_top_bear"] = (c < o) & (v >= vol20 * 2) & (h >= d["high20"] * 0.97)
@@ -112,11 +123,18 @@ def score(d: pd.DataFrame, model: dict | None) -> tuple[pd.Series, pd.Series]:
     return bs, ss
 
 
+def rebound(d: pd.DataFrame) -> pd.Series:
+    """급락 후 반등 신호: 과매도 구간 + 최근 투매 + 오늘 전날 고가를 뚫는 반등."""
+    return d["b_oversold"] & d["b_capit"] & d["b_reversal"] & d["valid"]
+
+
 def verdicts(d: pd.DataFrame, model: dict | None) -> tuple[pd.Series, pd.Series]:
     bs, ss = score(d, model)
     bt = model["buy_threshold"] if model else BUY_MIN_RULES
     st = model["sell_threshold"] if model else SELL_MIN_RULES
-    return (bs >= bt) & d["valid"], (ss >= st) & d["valid"]
+    sell = (ss >= st) & d["valid"]
+    buy = (((bs >= bt) & d["valid"]) | rebound(d)) & ~sell
+    return buy, sell
 
 
 def calibrate(frames: list[pd.DataFrame], min_n: int = 300) -> dict:
@@ -217,6 +235,13 @@ def details(d: pd.DataFrame, i: int, keys: list[str]) -> list[str]:
             out.append(f"20일선({f(r.ma20)})이 60일선({f(r.ma60)})을 위로 뚫었어요(골든크로스) → 중기 추세가 위로 돌았어요")
         elif k == "b_near_high":
             out.append(f"52주 신고가 {f(r.high52)}까지 {(r.high52 / r.close - 1) * 100:.1f}% 남음 → 위에서 물려 있는 매물이 적어요")
+        elif k == "b_oversold":
+            out.append(f"최근 5일 RSI 최저 {d['rsi'].iloc[max(i - 4, 0):i + 1].min():.0f}, 20일선보다 "
+                       f"{(1 - (d['close'] / d['ma20']).iloc[max(i - 4, 0):i + 1].min()) * 100:.0f}%까지 빠졌어요 → 단기로 과하게 떨어진 구간이에요")
+        elif k == "b_capit":
+            out.append(f"최근 5일 안에 거래량이 터지며 {f(r.capit_low)}까지 찍고 말려 올라간 날이 있어요 → 던질 사람은 다 던진 '투매' 흔적이에요")
+        elif k == "b_reversal":
+            out.append(f"오늘 종가({f(r.close)})가 전날 고가({f(p.high)})를 넘었어요({((r.close / p.close) - 1) * 100:+.1f}%) → 반등이 시작됐다는 확인 신호예요")
         elif k == "s_ma20_break":
             out.append(f"종가 {f(r.close)}가 20일선({f(r.ma20)}) 아래로 내려갔어요 → 단기 추세가 꺾였어요")
         elif k == "s_top_bear":
@@ -236,6 +261,7 @@ def analyze(df: pd.DataFrame, model: dict | None = None) -> dict:
     buy_v, sell_v = verdicts(d, model)
     i = len(d) - 1
     r = d.iloc[i]
+    is_rebound = bool(rebound(d).iloc[i]) and not bool(sell_v.iloc[i])
     buy = [BUY[k] for k in BUY if r[k]]
     sell = [SELL[k] for k in SELL if r[k]]
     gap = (r.high52 - r.close) / r.high52 * 100 if r.high52 else np.nan
@@ -251,7 +277,8 @@ def analyze(df: pd.DataFrame, model: dict | None = None) -> dict:
         verdict = "-"
     return {"date": r.date, "close": float(r.close), "rsi": float(r.rsi), "high52": float(r.high52),
             "gap_to_high_pct": round(float(gap), 1), "near_high": bool(r.b_near_high),
-            "buy": buy, "sell": sell, "verdict": verdict, "stop": float(r.stop),
+            "buy": buy, "sell": sell, "verdict": verdict,
+            "stop": float(r.capit_low) if is_rebound else float(r.stop), "rebound": is_rebound,
             "detail_map": {k: details(d, i, [k])[0] for k in list(BUY) + list(SELL) if r[k]},
             "buy_detail": details(d, i, [k for k in BUY if r[k]]),
             "sell_detail": details(d, i, [k for k in SELL if r[k]]),
@@ -276,6 +303,9 @@ WHY = {
     "b_rsi": "RSI가 40대에서 다시 반등",
     "b_gc": "20일선이 60일선을 뚫음(골든크로스)",
     "b_near_high": "52주 신고가가 코앞이라 위에 물량이 적음",
+    "b_oversold": "단기로 과하게 떨어진 구간",
+    "b_capit": "투매(대량 거래) 흔적",
+    "b_reversal": "전날 고가를 뚫는 반등",
     "s_ma20_break": "종가가 20일선 아래로 이탈",
     "s_top_bear": "고점 근처에서 거래량 실린 음봉",
     "s_rsi_hot": "RSI가 과열(70)을 찍고 꺾임",
@@ -290,6 +320,8 @@ def reason(a: dict, model: dict | None) -> str:
     keys_s = [k for k, v in SELL.items() if v in a["sell"]]
     if a["verdict"] == "바닥 매수 신호":
         keys, res, tail = keys_b, (model or {}).get("buy_result", {}), "바닥 매수 신호예요."
+        if a.get("rebound"):
+            tail = f"급락 후 반등 신호예요. 투매 때 찍은 저점({a['stop']:,.0f}원)을 깨면 바로 손절하는 게 원칙이에요."
     elif a["verdict"] == "매도 신호":
         keys, res, tail = keys_s, (model or {}).get("sell_result", {}), "매도·손절을 고려할 때예요."
     else:
